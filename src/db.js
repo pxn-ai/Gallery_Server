@@ -15,6 +15,7 @@ db.pragma('synchronous = NORMAL');
 db.pragma('busy_timeout = 5000');
 db.pragma('cache_size = -16000');
 db.pragma('temp_store = MEMORY');
+db.pragma('foreign_keys = ON');
 
 // Create tables
 // Step 1: Create media table (without GPS columns if upgrading from v1)
@@ -49,6 +50,9 @@ try {
 try {
   db.exec(`ALTER TABLE media ADD COLUMN location_name TEXT`);
 } catch (_) { /* column already exists */ }
+try {
+  db.exec(`ALTER TABLE media ADD COLUMN is_favorite INTEGER DEFAULT 0`);
+} catch (_) { /* column already exists */ }
 
 // Step 3: Create indexes (now that all columns exist)
 db.exec(`
@@ -61,6 +65,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_media_day ON media(strftime('%Y-%m-%d', COALESCE(date_taken, date_modified)));
   CREATE INDEX IF NOT EXISTS idx_media_path ON media(file_path);
   CREATE INDEX IF NOT EXISTS idx_media_location ON media(latitude, longitude);
+  CREATE INDEX IF NOT EXISTS idx_media_favorite ON media(is_favorite, COALESCE(date_taken, date_modified) DESC);
 `);
 
 // Step 4: Create AI-related tables
@@ -112,6 +117,26 @@ db.exec(`
     mode TEXT DEFAULT 'daemon'
   );
   INSERT OR IGNORE INTO ai_worker_state (id, running, errors) VALUES (1, 0, 0);
+
+  -- Custom albums
+  CREATE TABLE IF NOT EXISTS albums (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    description TEXT,
+    cover_media_id INTEGER REFERENCES media(id) ON DELETE SET NULL,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS album_media (
+    album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+    added_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (album_id, media_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_album_media_album ON album_media(album_id, added_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_album_media_media ON album_media(media_id);
 `);
 
 // Prepared statements
@@ -333,10 +358,199 @@ const stmts = {
     LIMIT @limit OFFSET @offset
   `),
 
-  // People count
+  // People & location counts
   getPeopleCount: db.prepare(`SELECT COUNT(*) as count FROM people WHERE face_count > 0`),
   getLocationCount: db.prepare(`SELECT COUNT(DISTINCT CAST(latitude * 100 AS INT) || ',' || CAST(longitude * 100 AS INT)) as count FROM media WHERE latitude IS NOT NULL`),
+
+  // Favorites
+  getFavoritesCount: db.prepare(`SELECT COUNT(*) as count FROM media WHERE is_favorite = 1`),
+  setFavorite: db.prepare(`UPDATE media SET is_favorite = @is_favorite WHERE id = @id`),
+  toggleFavorite: db.prepare(`UPDATE media SET is_favorite = 1 - COALESCE(is_favorite, 0) WHERE id = ?`),
+
+  // Albums
+  getAlbumsCount: db.prepare(`SELECT COUNT(*) as count FROM albums`),
+  getAllAlbums: db.prepare(`
+    SELECT a.*,
+      (SELECT COUNT(*) FROM album_media am WHERE am.album_id = a.id) as media_count,
+      COALESCE(
+        a.cover_media_id,
+        (SELECT m.id FROM album_media am JOIN media m ON m.id = am.media_id WHERE am.album_id = a.id ORDER BY COALESCE(m.date_taken, m.date_modified) DESC LIMIT 1)
+      ) as effective_cover_id,
+      (SELECT SUBSTR(GROUP_CONCAT(media_id), 1, 80) FROM (
+        SELECT am2.media_id FROM album_media am2
+        JOIN media m2 ON m2.id = am2.media_id
+        WHERE am2.album_id = a.id
+        ORDER BY COALESCE(m2.date_taken, m2.date_modified) DESC
+      )) as preview_ids_raw
+    FROM albums a
+    ORDER BY a.updated_at DESC, a.id DESC
+  `),
+  getAlbumById: db.prepare(`
+    SELECT a.*,
+      (SELECT COUNT(*) FROM album_media am WHERE am.album_id = a.id) as media_count,
+      COALESCE(
+        a.cover_media_id,
+        (SELECT m.id FROM album_media am JOIN media m ON m.id = am.media_id WHERE am.album_id = a.id ORDER BY COALESCE(m.date_taken, m.date_modified) DESC LIMIT 1)
+      ) as effective_cover_id
+    FROM albums a
+    WHERE a.id = ?
+  `),
+  insertAlbum: db.prepare(`INSERT INTO albums (name, description, cover_media_id) VALUES (@name, @description, @cover_media_id)`),
+  updateAlbum: db.prepare(`
+    UPDATE albums SET
+      name = COALESCE(@name, name),
+      description = @description,
+      cover_media_id = @cover_media_id,
+      updated_at = datetime('now')
+    WHERE id = @id
+  `),
+  deleteAlbum: db.prepare(`DELETE FROM albums WHERE id = ?`),
+  insertAlbumMedia: db.prepare(`INSERT OR IGNORE INTO album_media (album_id, media_id) VALUES (@album_id, @media_id)`),
+  deleteAlbumMedia: db.prepare(`DELETE FROM album_media WHERE album_id = @album_id AND media_id = @media_id`),
+  touchAlbum: db.prepare(`UPDATE albums SET updated_at = datetime('now') WHERE id = ?`),
+  getAlbumMedia: db.prepare(`
+    SELECT m.* FROM media m
+    INNER JOIN album_media am ON am.media_id = m.id
+    WHERE am.album_id = @album_id
+    ORDER BY COALESCE(m.date_taken, m.date_modified) DESC
+    LIMIT @limit OFFSET @offset
+  `),
+  getAlbumMediaCount: db.prepare(`SELECT COUNT(*) as count FROM album_media WHERE album_id = ?`),
+
+  // Memories ("On This Day")
+  getOnThisDayMedia: db.prepare(`
+    SELECT * FROM media
+    WHERE strftime('%m-%d', COALESCE(date_taken, date_modified)) = @month_day
+      AND CAST(strftime('%Y', COALESCE(date_taken, date_modified)) AS INT) < @before_year
+    ORDER BY COALESCE(date_taken, date_modified) DESC
+    LIMIT 120
+  `),
 };
+
+const MONTH_TOKEN_MAP = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
+function escapeLike(str) {
+  return String(str).replace(/[\\%_]/g, '\\$&');
+}
+
+function queryMedia({
+  page = 1,
+  limit = 60,
+  type = 'all',
+  q = '',
+  favorite = false,
+  geotagged = false,
+  personId = null,
+  year = null,
+  month = null,
+} = {}) {
+  const cleanQ = (q || '').trim();
+  if (!cleanQ && !favorite && !geotagged && !personId && !year && !month) {
+    const offset = (page - 1) * limit;
+    return {
+      items: stmts.getPage.all({ type, limit, offset }),
+      total: stmts.getCount.get({ type }).count,
+    };
+  }
+
+  const conditions = [];
+  const params = [];
+
+  if (type !== 'all') {
+    conditions.push('m.media_type = ?');
+    params.push(type);
+  }
+  if (favorite) {
+    conditions.push('m.is_favorite = 1');
+  }
+  if (geotagged) {
+    conditions.push('m.latitude IS NOT NULL AND m.longitude IS NOT NULL');
+  }
+  if (personId) {
+    conditions.push('EXISTS (SELECT 1 FROM faces f WHERE f.media_id = m.id AND f.person_id = ?)');
+    params.push(personId);
+  }
+  if (year && /^\d{4}$/.test(String(year))) {
+    conditions.push("strftime('%Y', COALESCE(m.date_taken, m.date_modified)) = ?");
+    params.push(String(year));
+  }
+  if (month && /^\d{4}-\d{2}$/.test(String(month))) {
+    conditions.push("strftime('%Y-%m', COALESCE(m.date_taken, m.date_modified)) = ?");
+    params.push(String(month));
+  }
+
+  if (cleanQ) {
+    const tokens = cleanQ.split(/\s+/).filter(Boolean).slice(0, 6);
+    for (const rawToken of tokens) {
+      const likePattern = `%${escapeLike(rawToken)}%`;
+      const monthNum = MONTH_TOKEN_MAP[rawToken.toLowerCase()];
+      if (monthNum) {
+        conditions.push(`(
+          m.file_name LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR COALESCE(m.date_taken, m.date_modified) LIKE ? ESCAPE '\\'
+          OR strftime('%m', COALESCE(m.date_taken, m.date_modified)) = ?
+          OR EXISTS (
+            SELECT 1 FROM faces f
+            JOIN people p ON p.id = f.person_id
+            WHERE f.media_id = m.id AND p.name LIKE ? ESCAPE '\\' COLLATE NOCASE
+          )
+        )`);
+        params.push(likePattern, likePattern, monthNum, likePattern);
+      } else {
+        conditions.push(`(
+          m.file_name LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR COALESCE(m.date_taken, m.date_modified) LIKE ? ESCAPE '\\'
+          OR EXISTS (
+            SELECT 1 FROM faces f
+            JOIN people p ON p.id = f.person_id
+            WHERE f.media_id = m.id AND p.name LIKE ? ESCAPE '\\' COLLATE NOCASE
+          )
+        )`);
+        params.push(likePattern, likePattern, likePattern);
+      }
+    }
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const offset = (page - 1) * limit;
+
+  const total = db.prepare(`SELECT COUNT(*) as count FROM media m ${whereSql}`).get(...params).count;
+  const items = db
+    .prepare(
+      `SELECT m.* FROM media m ${whereSql} ORDER BY COALESCE(m.date_taken, m.date_modified) DESC LIMIT ? OFFSET ?`
+    )
+    .all(...params, limit, offset);
+
+  return { items, total };
+}
+
+function sanitizeIdList(ids, max = 500) {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const cleanIds = [];
+  const seen = new Set();
+  for (const raw of ids) {
+    const id = parseInt(raw, 10);
+    if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      cleanIds.push(id);
+    }
+    if (cleanIds.length >= max) break;
+  }
+  return cleanIds;
+}
 
 function parsePreviewIds(raw, fallbackId) {
   if (!raw) return fallbackId ? [fallbackId] : [];
@@ -486,4 +700,93 @@ module.exports = {
   // Counts
   getPeopleCount() { return stmts.getPeopleCount.get().count; },
   getLocationCount() { return stmts.getLocationCount.get().count; },
+
+  // Search & Filtering
+  queryMedia,
+
+  // Favorites
+  getFavoritesCount() { return stmts.getFavoritesCount.get().count; },
+  setMediaFavorite(id, isFavorite) {
+    if (typeof isFavorite === 'boolean') {
+      stmts.setFavorite.run({ id, is_favorite: isFavorite ? 1 : 0 });
+    } else {
+      stmts.toggleFavorite.run(id);
+    }
+    const row = stmts.getById.get(id);
+    return row ? Boolean(row.is_favorite) : null;
+  },
+  setMediaFavoriteBatch(ids, isFavorite = true) {
+    const cleanIds = sanitizeIdList(ids);
+    if (cleanIds.length === 0) return 0;
+    const val = isFavorite ? 1 : 0;
+    const tx = db.transaction(() => {
+      for (const id of cleanIds) stmts.setFavorite.run({ id, is_favorite: val });
+    });
+    tx();
+    return cleanIds.length;
+  },
+
+  // Albums
+  getAlbumsCount() { return stmts.getAlbumsCount.get().count; },
+  getAllAlbums() {
+    return stmts.getAllAlbums.all().map(row => {
+      const preview_ids = parsePreviewIds(row.preview_ids_raw, row.effective_cover_id);
+      return { ...row, preview_ids };
+    });
+  },
+  getAlbumById(id) { return stmts.getAlbumById.get(id); },
+  createAlbum({ name, description = null, coverMediaId = null }) {
+    const info = stmts.insertAlbum.run({
+      name: String(name).trim(),
+      description: description ? String(description).trim() : null,
+      cover_media_id: coverMediaId || null,
+    });
+    return stmts.getAlbumById.get(info.lastInsertRowid);
+  },
+  updateAlbum(id, { name, description, coverMediaId }) {
+    const existing = stmts.getAlbumById.get(id);
+    if (!existing) return null;
+    stmts.updateAlbum.run({
+      id,
+      name: typeof name === 'string' && name.trim() ? name.trim() : existing.name,
+      description: description !== undefined ? (description ? String(description).trim() : null) : existing.description,
+      cover_media_id: coverMediaId !== undefined ? (coverMediaId || null) : existing.cover_media_id,
+    });
+    return stmts.getAlbumById.get(id);
+  },
+  deleteAlbum(id) { return stmts.deleteAlbum.run(id); },
+  addMediaToAlbum(albumId, mediaIds) {
+    const cleanIds = sanitizeIdList(mediaIds);
+    if (cleanIds.length === 0) return 0;
+    const tx = db.transaction(() => {
+      for (const mediaId of cleanIds) {
+        stmts.insertAlbumMedia.run({ album_id: albumId, media_id: mediaId });
+      }
+      stmts.touchAlbum.run(albumId);
+    });
+    tx();
+    return cleanIds.length;
+  },
+  removeMediaFromAlbum(albumId, mediaIds) {
+    const cleanIds = sanitizeIdList(mediaIds);
+    if (cleanIds.length === 0) return 0;
+    const tx = db.transaction(() => {
+      for (const mediaId of cleanIds) {
+        stmts.deleteAlbumMedia.run({ album_id: albumId, media_id: mediaId });
+      }
+      stmts.touchAlbum.run(albumId);
+    });
+    tx();
+    return cleanIds.length;
+  },
+  getAlbumMedia(albumId, page = 1, limit = 60) {
+    const offset = (page - 1) * limit;
+    return stmts.getAlbumMedia.all({ album_id: albumId, limit, offset });
+  },
+  getAlbumMediaCount(albumId) { return stmts.getAlbumMediaCount.get(albumId).count; },
+
+  // Memories
+  getOnThisDayMedia(monthDay, beforeYear) {
+    return stmts.getOnThisDayMedia.all({ month_day: monthDay, before_year: beforeYear });
+  },
 };

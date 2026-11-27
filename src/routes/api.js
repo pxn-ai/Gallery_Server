@@ -43,6 +43,8 @@ router.get('/stats', (req, res) => {
       scanInProgress,
       peopleCount: db.getPeopleCount(),
       locationCount: db.getLocationCount(),
+      favoritesCount: db.getFavoritesCount(),
+      albumsCount: db.getAlbumsCount(),
       aiProgress: aiStatus.progress,
       aiRunning: aiStatus.running,
       aiScanned: aiStatus.scanned,
@@ -60,16 +62,31 @@ router.get('/stats', (req, res) => {
 
 /**
  * GET /api/media
- * Paginated media list
+ * Paginated media list with unified search & filters
  */
 router.get('/media', (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
     const type = ['all', 'photo', 'video'].includes(req.query.type) ? req.query.type : 'all';
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const favorite = req.query.favorite === '1' || req.query.favorite === 'true';
+    const geotagged = req.query.geotagged === '1' || req.query.geotagged === 'true';
+    const personId = req.query.personId ? parseInt(req.query.personId, 10) || null : null;
+    const year = req.query.year || null;
+    const month = req.query.month || null;
 
-    const items = db.getMediaPage(page, limit, type);
-    const total = db.getMediaCount(type);
+    const { items, total } = db.queryMedia({
+      page,
+      limit,
+      type,
+      q,
+      favorite,
+      geotagged,
+      personId,
+      year,
+      month,
+    });
     const totalPages = Math.ceil(total / limit);
 
     res.json({
@@ -94,6 +111,39 @@ router.post('/media/batch', (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
     const items = db.getMediaByIds(ids);
     res.json({ items: items.map(formatMediaItem) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/media/favorites/batch
+ * Set or clear favorite flag on multiple media items
+ */
+router.post('/media/favorites/batch', (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const isFavorite = req.body?.isFavorite !== false;
+    const updated = db.setMediaFavoriteBatch(ids, isFavorite);
+    res.json({ updated, isFavorite });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/media/:id/favorite
+ * Toggle or set favorite flag for a single media item
+ */
+router.post('/media/:id/favorite', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const item = db.getMediaById(id);
+    if (!item) return res.status(404).json({ error: 'Not found' });
+
+    const desired = typeof req.body?.isFavorite === 'boolean' ? req.body.isFavorite : undefined;
+    const isFavorite = db.setMediaFavorite(id, desired);
+    res.json({ id, isFavorite });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -195,6 +245,23 @@ router.get('/full/:id', async (req, res) => {
     res.sendFile(fullPath);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * GET /api/download/:id
+ * Download original media file directly
+ */
+router.get('/download/:id', (req, res) => {
+  try {
+    const item = db.getMediaById(parseInt(req.params.id, 10));
+    if (!item) return res.status(404).json({ error: 'Not found' });
+    if (!fs.existsSync(item.file_path)) {
+      return res.status(404).json({ error: 'Original file not found on disk' });
+    }
+    res.download(item.file_path, item.file_name);
+  } catch (err) {
+    if (!res.headersSent) res.status(500).json({ error: err.message });
   }
 });
 
@@ -506,6 +573,171 @@ router.get('/locations', (req, res) => {
 });
 
 // ════════════════════════════════════════
+// ALBUMS & MEMORIES
+// ════════════════════════════════════════
+
+function formatAlbum(a) {
+  const previewIds = Array.isArray(a.preview_ids) ? a.preview_ids : [];
+  return {
+    id: a.id,
+    name: a.name,
+    description: a.description || null,
+    coverMediaId: a.effective_cover_id || null,
+    coverUrl: a.effective_cover_id ? `/api/thumb/${a.effective_cover_id}` : null,
+    previewThumbs: previewIds.map(id => `/api/thumb/${id}`),
+    count: a.media_count || 0,
+    createdAt: a.created_at,
+    updatedAt: a.updated_at,
+  };
+}
+
+router.get('/albums', (req, res) => {
+  try {
+    const albums = db.getAllAlbums().map(formatAlbum);
+    res.json({ albums });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/albums', (req, res) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name) return res.status(400).json({ error: 'Album name is required' });
+
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : null;
+    const coverMediaId = req.body?.coverMediaId ? parseInt(req.body.coverMediaId, 10) : null;
+    const mediaIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+
+    let album = db.createAlbum({ name, description, coverMediaId });
+    if (mediaIds.length > 0) {
+      db.addMediaToAlbum(album.id, mediaIds);
+      album = db.getAlbumById(album.id);
+    }
+
+    res.status(201).json({ album: formatAlbum(album) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/albums/:id', (req, res) => {
+  try {
+    const albumId = parseInt(req.params.id, 10);
+    const album = db.getAlbumById(albumId);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
+    const items = db.getAlbumMedia(albumId, page, limit);
+    const total = db.getAlbumMediaCount(albumId);
+    const totalPages = Math.ceil(total / limit);
+
+    res.json({
+      album: formatAlbum(album),
+      items: items.map(formatMediaItem),
+      page,
+      limit,
+      total,
+      totalPages,
+      hasMore: page < totalPages,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/albums/:id', (req, res) => {
+  try {
+    const albumId = parseInt(req.params.id, 10);
+    const { name, description, coverMediaId } = req.body || {};
+    const updated = db.updateAlbum(albumId, { name, description, coverMediaId });
+    if (!updated) return res.status(404).json({ error: 'Album not found' });
+    res.json({ album: formatAlbum(updated) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/albums/:id', (req, res) => {
+  try {
+    const albumId = parseInt(req.params.id, 10);
+    const album = db.getAlbumById(albumId);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+    db.deleteAlbum(albumId);
+    res.json({ message: 'Album deleted', id: albumId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/albums/:id/media', (req, res) => {
+  try {
+    const albumId = parseInt(req.params.id, 10);
+    const album = db.getAlbumById(albumId);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+
+    const mediaIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    const added = db.addMediaToAlbum(albumId, mediaIds);
+    const updated = db.getAlbumById(albumId);
+    res.json({ added, album: formatAlbum(updated) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/albums/:id/media', (req, res) => {
+  try {
+    const albumId = parseInt(req.params.id, 10);
+    const album = db.getAlbumById(albumId);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+
+    const mediaIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    const removed = db.removeMediaFromAlbum(albumId, mediaIds);
+    const updated = db.getAlbumById(albumId);
+    res.json({ removed, album: formatAlbum(updated) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/memories/on-this-day', (req, res) => {
+  try {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const defaultMd = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const monthDay =
+      typeof req.query.monthDay === 'string' && /^\d{2}-\d{2}$/.test(req.query.monthDay)
+        ? req.query.monthDay
+        : defaultMd;
+
+    const rows = db.getOnThisDayMedia(monthDay, currentYear);
+    const items = rows.map(formatMediaItem);
+    const byYear = new Map();
+    for (const item of items) {
+      const yr = parseInt(String(item.date || '').slice(0, 4), 10);
+      if (!yr || yr >= currentYear) continue;
+      if (!byYear.has(yr)) byYear.set(yr, []);
+      byYear.get(yr).push(item);
+    }
+
+    const groups = [...byYear.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .map(([year, list]) => ({
+        year,
+        yearsAgo: currentYear - year,
+        count: list.length,
+        coverThumbUrl: list[0]?.thumbUrl || null,
+        items: list,
+      }));
+
+    res.json({ monthDay, total: items.length, groups, items });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ════════════════════════════════════════
 // AI STATUS
 // ════════════════════════════════════════
 
@@ -555,10 +787,12 @@ function formatMediaItem(item) {
     date: item.date_taken || item.date_modified,
     latitude: item.latitude || null,
     longitude: item.longitude || null,
+    isFavorite: Boolean(item.is_favorite),
     thumbUrl: `/api/thumb/${item.id}`,
     previewUrl: `/api/preview/${item.id}`,
     fullUrl: item.media_type === 'photo' ? `/api/full/${item.id}` : null,
     videoUrl: item.media_type === 'video' ? `/api/video/${item.id}` : null,
+    downloadUrl: `/api/download/${item.id}`,
   };
 }
 
