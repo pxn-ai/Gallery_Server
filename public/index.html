@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="description" content="Personal photo and video gallery — browse your memories from any device">
   <meta name="theme-color" content="#0a0a0f">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -11,12 +11,13 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
 
   <!-- AI Progress Bar -->
-  <div id="ai-progress-bar" class="ai-progress-bar hidden">
+  <div id="ai-progress-bar" class="ai-progress-bar hidden" title="Background AI face indexing progress">
     <div id="ai-progress-fill" class="ai-progress-fill"></div>
   </div>
 
@@ -28,6 +29,10 @@
         <span id="stats-badge" class="stats-badge">—</span>
       </div>
       <div class="header-right">
+        <span id="ai-status-pill" class="ai-status-pill hidden" title="Background face indexer status">
+          <span class="ai-dot"></span>
+          <span id="ai-status-text">AI</span>
+        </span>
         <button id="scan-btn" class="icon-btn" title="Rescan media">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="23 4 23 10 17 10"></polyline>
@@ -44,7 +49,6 @@
 
     <!-- ═══ PHOTOS VIEW ═══ -->
     <section id="view-photos" class="view active" data-view="photos">
-      <!-- Filter Tabs -->
       <nav class="filter-tabs">
         <button class="filter-tab active" data-filter="all">All</button>
         <button class="filter-tab" data-filter="photo">
@@ -78,7 +82,7 @@
       <div id="people-empty" class="empty-state hidden">
         <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
         <p>No people found yet</p>
-        <p class="text-muted">Face indexing is running in the background</p>
+        <p id="people-empty-sub" class="text-muted">Face indexing is running in the background</p>
       </div>
       <!-- Person detail sub-view -->
       <div id="person-detail" class="person-detail hidden">
@@ -86,17 +90,26 @@
           <button id="person-back-btn" class="icon-btn-sm" title="Back">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
-          <h3 id="person-detail-name" class="person-detail-name" contenteditable="true"></h3>
+          <h3 id="person-detail-name" class="person-detail-name" contenteditable="true" title="Click to rename"></h3>
           <span id="person-detail-count" class="view-subtitle"></span>
         </div>
         <div id="person-detail-grid" class="gallery"></div>
+        <div id="person-detail-loader" class="loader hidden">
+          <div class="loader-spinner"></div>
+        </div>
       </div>
     </section>
 
     <!-- ═══ TIMELINE VIEW ═══ -->
     <section id="view-timeline" class="view" data-view="timeline">
-      <div class="view-header">
-        <h2 class="view-title">Timeline</h2>
+      <div class="view-header timeline-view-header">
+        <div class="timeline-header-left">
+          <h2 class="view-title">Timeline</h2>
+          <button id="timeline-collapse-all-btn" class="btn-chip" title="Collapse or expand all groups">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span>Collapse All</span>
+          </button>
+        </div>
         <!-- Mode Slider -->
         <div class="timeline-mode-slider" id="timeline-mode-slider">
           <button class="mode-btn active" data-mode="month">Month</button>
@@ -105,34 +118,64 @@
           <div class="mode-indicator" id="mode-indicator"></div>
         </div>
       </div>
+      <div id="timeline-year-bar" class="timeline-year-bar hidden"></div>
       <div id="timeline-content" class="timeline-content"></div>
       <div id="timeline-loader" class="loader hidden">
         <div class="loader-spinner"></div>
       </div>
     </section>
 
-    <!-- ═══ PLACES VIEW ═══ -->
-    <section id="view-places" class="view" data-view="places">
-      <div class="view-header">
-        <h2 class="view-title">Places</h2>
-        <span id="places-count" class="view-subtitle"></span>
+    <!-- ═══ PLACES VIEW (Interactive Google Map) ═══ -->
+    <section id="view-places" class="view view-places" data-view="places">
+      <div id="places-map-wrap" class="places-map-wrap">
+        <div id="places-map" class="places-map"></div>
+
+        <!-- Floating Map Controls HUD -->
+        <div class="places-hud-top">
+          <div class="places-stats-pill" id="places-stats-pill">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            <span id="places-count">Loading map...</span>
+          </div>
+
+          <div class="places-controls">
+            <div class="map-layer-switcher" id="map-layer-switcher">
+              <button class="map-layer-btn active" data-layer="roadmap">Map</button>
+              <button class="map-layer-btn" data-layer="satellite">Satellite</button>
+              <button class="map-layer-btn" data-layer="terrain">Terrain</button>
+            </div>
+            <button id="places-fit-btn" class="btn-chip" title="Zoom to fit all photo locations">Fit All</button>
+            <button id="places-browse-view-btn" class="btn-chip btn-chip-accent" title="Browse all photos in current map view">In View</button>
+          </div>
+        </div>
+
+        <!-- Slide-Up Photo Drawer for Clicked Cluster / Viewport -->
+        <div id="places-drawer" class="places-drawer hidden">
+          <div class="places-drawer-header">
+            <div class="places-drawer-title-wrap">
+              <h3 id="places-drawer-title" class="places-drawer-title">Location</h3>
+              <span id="places-drawer-subtitle" class="view-subtitle"></span>
+            </div>
+            <div class="places-drawer-actions">
+              <button id="places-drawer-zoom-btn" class="btn-chip hidden" title="Zoom into this area">Zoom In</button>
+              <a id="places-drawer-gmaps-link" class="btn-chip" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>
+              <button id="places-drawer-close" class="icon-btn-sm" aria-label="Close drawer" title="Close">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+          </div>
+          <div id="places-drawer-body" class="places-drawer-body">
+            <div id="places-drawer-grid" class="gallery"></div>
+            <div id="places-drawer-more" class="places-drawer-more hidden">
+              <button id="places-drawer-more-btn" class="btn-chip">Load more photos</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <div id="places-grid" class="places-grid"></div>
+
       <div id="places-empty" class="empty-state hidden">
         <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
         <p>No location data found</p>
-        <p class="text-muted">Photos with GPS coordinates will appear here</p>
-      </div>
-      <!-- Place detail sub-view -->
-      <div id="place-detail" class="person-detail hidden">
-        <div class="person-detail-header">
-          <button id="place-back-btn" class="icon-btn-sm" title="Back">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
-          <h3 id="place-detail-name" class="person-detail-name"></h3>
-          <span id="place-detail-count" class="view-subtitle"></span>
-        </div>
-        <div id="place-detail-grid" class="gallery"></div>
+        <p class="text-muted">Photos with GPS coordinates will appear on the map</p>
       </div>
     </section>
   </main>
@@ -177,19 +220,22 @@
     <div class="lightbox-backdrop"></div>
     <div class="lightbox-content">
       <div id="lightbox-media" class="lightbox-media"></div>
-      <!-- Detail panel (swipe up) -->
+      <!-- Detail panel (toggleable via Info button so video controls are never obscured) -->
       <div id="lightbox-detail" class="lightbox-detail">
-        <div class="detail-handle"></div>
+        <div class="detail-handle" id="detail-handle" title="Toggle info"></div>
         <div class="detail-body">
           <div id="detail-filename" class="detail-row detail-filename"></div>
           <div id="detail-date" class="detail-row"></div>
           <div id="detail-size" class="detail-row"></div>
           <div id="detail-dimensions" class="detail-row"></div>
           <div id="detail-location" class="detail-row"></div>
-          <div id="detail-faces" class="detail-row"></div>
+          <div id="detail-faces" class="detail-row detail-faces"></div>
         </div>
       </div>
     </div>
+    <button id="lightbox-info-btn" class="lightbox-info-btn" aria-label="Toggle details" title="Info">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+    </button>
     <button id="lightbox-close" class="lightbox-close" aria-label="Close">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
@@ -211,6 +257,7 @@
     </div>
   </div>
 
+  <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/js/app.js"></script>
 </body>
 </html>

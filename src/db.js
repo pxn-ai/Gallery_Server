@@ -9,9 +9,12 @@ fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 const db = new Database(DB_PATH);
 
-// Enable WAL mode for better concurrent read performance
+// Enable WAL mode and concurrency/performance pragmas
 db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
+db.pragma('busy_timeout = 5000');
+db.pragma('cache_size = -16000');
+db.pragma('temp_store = MEMORY');
 
 // Create tables
 // Step 1: Create media table (without GPS columns if upgrading from v1)
@@ -52,6 +55,10 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_media_type ON media(media_type);
   CREATE INDEX IF NOT EXISTS idx_media_date ON media(date_taken DESC);
   CREATE INDEX IF NOT EXISTS idx_media_modified ON media(date_modified DESC);
+  CREATE INDEX IF NOT EXISTS idx_media_sort_date ON media(COALESCE(date_taken, date_modified) DESC);
+  CREATE INDEX IF NOT EXISTS idx_media_type_sort_date ON media(media_type, COALESCE(date_taken, date_modified) DESC);
+  CREATE INDEX IF NOT EXISTS idx_media_month ON media(strftime('%Y-%m', COALESCE(date_taken, date_modified)));
+  CREATE INDEX IF NOT EXISTS idx_media_day ON media(strftime('%Y-%m-%d', COALESCE(date_taken, date_modified)));
   CREATE INDEX IF NOT EXISTS idx_media_path ON media(file_path);
   CREATE INDEX IF NOT EXISTS idx_media_location ON media(latitude, longitude);
 `);
@@ -92,6 +99,19 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_ai_scan ON ai_scan_status(media_id);
+
+  -- Shared state for the always-on background AI face-indexer daemon
+  CREATE TABLE IF NOT EXISTS ai_worker_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    pid INTEGER,
+    running INTEGER DEFAULT 0,
+    current_file TEXT,
+    started_at TEXT,
+    last_heartbeat TEXT,
+    errors INTEGER DEFAULT 0,
+    mode TEXT DEFAULT 'daemon'
+  );
+  INSERT OR IGNORE INTO ai_worker_state (id, running, errors) VALUES (1, 0, 0);
 `);
 
 // Prepared statements
@@ -127,6 +147,12 @@ const stmts = {
     FROM media
   `),
   getAll: db.prepare(`SELECT file_path FROM media`),
+  getAllPathsAndSizes: db.prepare(`SELECT id, file_path, file_size FROM media`),
+  getRecentMediaBatch: db.prepare(`
+    SELECT id, file_path, file_name, media_type FROM media
+    ORDER BY COALESCE(date_taken, date_modified) DESC
+    LIMIT @limit OFFSET @offset
+  `),
   deleteByPath: db.prepare(`DELETE FROM media WHERE file_path = ?`),
   getByPath: db.prepare(`SELECT * FROM media WHERE file_path = ?`),
 
@@ -136,6 +162,13 @@ const stmts = {
     VALUES (@media_id, @bbox_x, @bbox_y, @bbox_w, @bbox_h, @confidence, @embedding, @person_id)
   `),
   getFacesByMedia: db.prepare(`SELECT * FROM faces WHERE media_id = ?`),
+  getFacesWithPersonByMedia: db.prepare(`
+    SELECT f.id, f.person_id, f.bbox_x, f.bbox_y, f.bbox_w, f.bbox_h, f.confidence, p.name as person_name
+    FROM faces f
+    LEFT JOIN people p ON p.id = f.person_id
+    WHERE f.media_id = ?
+    ORDER BY f.confidence DESC
+  `),
   getFaceById: db.prepare(`SELECT * FROM faces WHERE id = ?`),
   getFacesByPerson: db.prepare(`SELECT * FROM faces WHERE person_id = ?`),
   updateFacePerson: db.prepare(`UPDATE faces SET person_id = @person_id WHERE id = @id`),
@@ -147,12 +180,14 @@ const stmts = {
     INSERT INTO people (name, representative_face_id, face_count) VALUES (@name, @representative_face_id, @face_count)
   `),
   getAllPeople: db.prepare(`
-    SELECT p.*, f.media_id as rep_media_id, f.bbox_x, f.bbox_y, f.bbox_w, f.bbox_h
+    SELECT p.*, f.media_id as rep_media_id, f.bbox_x, f.bbox_y, f.bbox_w, f.bbox_h,
+      (SELECT COUNT(DISTINCT media_id) FROM faces WHERE person_id = p.id) as photo_count
     FROM people p
     LEFT JOIN faces f ON f.id = p.representative_face_id
     WHERE p.face_count > 0
     ORDER BY p.face_count DESC
   `),
+  getAllPeopleRows: db.prepare(`SELECT * FROM people`),
   getPersonById: db.prepare(`SELECT * FROM people WHERE id = ?`),
   updatePersonName: db.prepare(`UPDATE people SET name = @name WHERE id = @id`),
   updatePersonFaceCount: db.prepare(`
@@ -191,20 +226,42 @@ const stmts = {
     SELECT m.* FROM media m
     LEFT JOIN ai_scan_status a ON a.media_id = m.id
     WHERE a.media_id IS NULL AND m.media_type = 'photo'
-    ORDER BY m.id
+    ORDER BY COALESCE(m.date_taken, m.date_modified) DESC, m.id DESC
     LIMIT ?
   `),
   clearAiScanForMedia: db.prepare(`DELETE FROM ai_scan_status WHERE media_id = ?`),
+  resetAllAiScanStatus: db.prepare(`DELETE FROM ai_scan_status`),
+  updateAiWorkerState: db.prepare(`
+    UPDATE ai_worker_state SET
+      pid = @pid,
+      running = @running,
+      current_file = @current_file,
+      started_at = COALESCE(@started_at, started_at),
+      last_heartbeat = datetime('now'),
+      errors = @errors,
+      mode = COALESCE(@mode, mode)
+    WHERE id = 1
+  `),
+  getAiWorkerState: db.prepare(`
+    SELECT *, (unixepoch('now') - unixepoch(last_heartbeat)) as heartbeat_age_sec
+    FROM ai_worker_state
+    WHERE id = 1
+  `),
 
   // Timeline queries — by month
   getTimelineByMonth: db.prepare(`
     SELECT
-      strftime('%Y-%m', COALESCE(date_taken, date_modified)) as period,
+      period,
       COUNT(*) as count,
       SUM(CASE WHEN media_type = 'photo' THEN 1 ELSE 0 END) as photos,
       SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END) as videos,
-      MIN(id) as first_media_id
-    FROM media
+      MAX(id) as first_media_id,
+      SUBSTR(GROUP_CONCAT(id), 1, 80) as preview_ids_raw
+    FROM (
+      SELECT id, media_type, strftime('%Y-%m', COALESCE(date_taken, date_modified)) as period
+      FROM media
+      ORDER BY COALESCE(date_taken, date_modified) DESC
+    )
     GROUP BY period
     ORDER BY period DESC
   `),
@@ -212,12 +269,17 @@ const stmts = {
   // Timeline queries — by day
   getTimelineByDay: db.prepare(`
     SELECT
-      strftime('%Y-%m-%d', COALESCE(date_taken, date_modified)) as period,
+      period,
       COUNT(*) as count,
       SUM(CASE WHEN media_type = 'photo' THEN 1 ELSE 0 END) as photos,
       SUM(CASE WHEN media_type = 'video' THEN 1 ELSE 0 END) as videos,
-      MIN(id) as first_media_id
-    FROM media
+      MAX(id) as first_media_id,
+      SUBSTR(GROUP_CONCAT(id), 1, 80) as preview_ids_raw
+    FROM (
+      SELECT id, media_type, strftime('%Y-%m-%d', COALESCE(date_taken, date_modified)) as period
+      FROM media
+      ORDER BY COALESCE(date_taken, date_modified) DESC
+    )
     GROUP BY period
     ORDER BY period DESC
   `),
@@ -240,6 +302,10 @@ const stmts = {
     WHERE strftime('%Y-%m-%d', COALESCE(date_taken, date_modified)) = @day
     ORDER BY COALESCE(date_taken, date_modified) DESC
     LIMIT @limit OFFSET @offset
+  `),
+  getMediaCountByDay: db.prepare(`
+    SELECT COUNT(*) as count FROM media
+    WHERE strftime('%Y-%m-%d', COALESCE(date_taken, date_modified)) = ?
   `),
 
   // Continuous timeline (paginated, all media ordered by date)
@@ -272,6 +338,21 @@ const stmts = {
   getLocationCount: db.prepare(`SELECT COUNT(DISTINCT CAST(latitude * 100 AS INT) || ',' || CAST(longitude * 100 AS INT)) as count FROM media WHERE latitude IS NOT NULL`),
 };
 
+function parsePreviewIds(raw, fallbackId) {
+  if (!raw) return fallbackId ? [fallbackId] : [];
+  const str = String(raw);
+  const parts = str.split(',');
+  const completeParts = str.length >= 80 && parts.length > 1 ? parts.slice(0, -1) : parts;
+  const ids = [];
+  for (const p of completeParts) {
+    if (!/^\d+$/.test(p)) continue;
+    const n = parseInt(p, 10);
+    if (n > 0) ids.push(n);
+    if (ids.length >= 4) break;
+  }
+  return ids.length > 0 ? ids : (fallbackId ? [fallbackId] : []);
+}
+
 module.exports = {
   db,
 
@@ -280,6 +361,33 @@ module.exports = {
   updateThumbPath(id, thumbPath) { return stmts.updateThumb.run({ id, thumb_path: thumbPath }); },
   updatePreviewPath(id, previewPath) { return stmts.updatePreview.run({ id, preview_path: previewPath }); },
   getMediaById(id) { return stmts.getById.get(id); },
+  getMediaByIds(ids) {
+    if (!Array.isArray(ids) || ids.length === 0) return [];
+    const cleanIds = [];
+    const seen = new Set();
+    for (const raw of ids) {
+      const id = parseInt(raw, 10);
+      if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+        seen.add(id);
+        cleanIds.push(id);
+      }
+      if (cleanIds.length >= 500) break;
+    }
+    if (cleanIds.length === 0) return [];
+    const results = [];
+    for (let i = 0; i < cleanIds.length; i += 400) {
+      const chunk = cleanIds.slice(i, i + 400);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows = db.prepare(`SELECT * FROM media WHERE id IN (${placeholders})`).all(...chunk);
+      results.push(...rows);
+    }
+    results.sort((a, b) => {
+      const da = a.date_taken || a.date_modified || '';
+      const dbStr = b.date_taken || b.date_modified || '';
+      return dbStr.localeCompare(da);
+    });
+    return results;
+  },
   getMediaByPath(filePath) { return stmts.getByPath.get(filePath); },
   getMediaPage(page = 1, limit = 60, type = 'all') {
     const offset = (page - 1) * limit;
@@ -288,11 +396,14 @@ module.exports = {
   getMediaCount(type = 'all') { return stmts.getCount.get({ type }).count; },
   getStats() { return stmts.getStats.get(); },
   getAllPaths() { return stmts.getAll.all().map(r => r.file_path); },
+  getAllMediaPathsAndSizes() { return stmts.getAllPathsAndSizes.all(); },
+  getRecentMediaBatch(limit = 200, offset = 0) { return stmts.getRecentMediaBatch.all({ limit, offset }); },
   deleteByPath(filePath) { return stmts.deleteByPath.run(filePath); },
 
   // Face operations
   insertFace(data) { return stmts.insertFace.run(data); },
   getFacesByMedia(mediaId) { return stmts.getFacesByMedia.all(mediaId); },
+  getFacesWithPersonByMedia(mediaId) { return stmts.getFacesWithPersonByMedia.all(mediaId); },
   getFaceById(id) { return stmts.getFaceById.get(id); },
   getFacesByPerson(personId) { return stmts.getFacesByPerson.all(personId); },
   updateFacePerson(faceId, personId) { return stmts.updateFacePerson.run({ id: faceId, person_id: personId }); },
@@ -302,6 +413,7 @@ module.exports = {
   // People operations
   insertPerson(data) { return stmts.insertPerson.run(data); },
   getAllPeople() { return stmts.getAllPeople.all(); },
+  getAllPeopleRows() { return stmts.getAllPeopleRows.all(); },
   getPersonById(id) { return stmts.getPersonById.get(id); },
   updatePersonName(id, name) { return stmts.updatePersonName.run({ id, name }); },
   updatePersonFaceCount(id) { return stmts.updatePersonFaceCount.run({ id }); },
@@ -322,10 +434,32 @@ module.exports = {
   getAiTotalFaces() { return stmts.getAiTotalFaces.get().count; },
   getUnscannedPhotos(limit = 50) { return stmts.getUnscannedPhotos.all(limit); },
   clearAiScanForMedia(mediaId) { return stmts.clearAiScanForMedia.run(mediaId); },
+  resetAllAiScanStatus() { return stmts.resetAllAiScanStatus.run(); },
+  updateAiWorkerState(data) {
+    return stmts.updateAiWorkerState.run({
+      pid: data.pid ?? process.pid,
+      running: data.running ? 1 : 0,
+      current_file: data.currentFile ?? null,
+      started_at: data.startedAt ?? null,
+      errors: data.errors ?? 0,
+      mode: data.mode ?? null,
+    });
+  },
+  getAiWorkerState() { return stmts.getAiWorkerState.get(); },
 
   // Timeline
-  getTimelineByMonth() { return stmts.getTimelineByMonth.all(); },
-  getTimelineByDay() { return stmts.getTimelineByDay.all(); },
+  getTimelineByMonth() {
+    return stmts.getTimelineByMonth.all().map(row => {
+      const preview_ids = parsePreviewIds(row.preview_ids_raw, row.first_media_id);
+      return { ...row, first_media_id: preview_ids[0] || row.first_media_id, preview_ids };
+    });
+  },
+  getTimelineByDay() {
+    return stmts.getTimelineByDay.all().map(row => {
+      const preview_ids = parsePreviewIds(row.preview_ids_raw, row.first_media_id);
+      return { ...row, first_media_id: preview_ids[0] || row.first_media_id, preview_ids };
+    });
+  },
   getMediaByMonth(month, page = 1, limit = 60) {
     const offset = (page - 1) * limit;
     return stmts.getMediaByMonth.all({ month, limit, offset });
@@ -335,6 +469,7 @@ module.exports = {
     const offset = (page - 1) * limit;
     return stmts.getMediaByDay.all({ day, limit, offset });
   },
+  getMediaCountByDay(day) { return stmts.getMediaCountByDay.get(day).count; },
   getTimelineContinuous(page = 1, limit = 60) {
     const offset = (page - 1) * limit;
     return stmts.getTimelineContinuous.all({ limit, offset });

@@ -7,7 +7,9 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "scan": "node -e \"const {scanMedia} = require('./src/scanner'); scanMedia().then(() => process.exit(0))\"",
-    "download-models": "node scripts/download-models.js"
+    "download-models": "node scripts/download-models.js",
+    "face-indexer": "node src/ai/daemon.js",
+    "install-service": "node scripts/install-indexer-service.js"
   },
   "keywords": [
     "gallery",

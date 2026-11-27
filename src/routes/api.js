@@ -1,25 +1,34 @@
 const express = require('express');
-const path = require('path');
 const fs = require('fs');
 const mime = require('mime-types');
-const sharp = require('sharp');
+const config = require('../config');
 const db = require('../db');
-const { getThumbnail, getPreview, getFullImage } = require('../thumbnailer');
+const { getThumbnail, getPreview, getFullImage, getFaceCrop } = require('../thumbnailer');
 const { scanMedia } = require('../scanner');
 const aiIndexer = require('../ai/indexer');
+const { invalidateCache } = require('../ai/clustering');
 
 const router = express.Router();
 
-// Track scan state
 let scanInProgress = false;
 
 // ════════════════════════════════════════
-// STATS
+// CONFIG & STATS
 // ════════════════════════════════════════
 
 /**
+ * GET /api/config
+ * Public client configuration (optional Google Maps JS API key)
+ */
+router.get('/config', (req, res) => {
+  res.json({
+    googleMapsApiKey: config.GOOGLE_MAPS_API_KEY,
+  });
+});
+
+/**
  * GET /api/stats
- * Gallery statistics
+ * Gallery statistics + background AI status
  */
 router.get('/stats', (req, res) => {
   try {
@@ -36,6 +45,9 @@ router.get('/stats', (req, res) => {
       locationCount: db.getLocationCount(),
       aiProgress: aiStatus.progress,
       aiRunning: aiStatus.running,
+      aiScanned: aiStatus.scanned,
+      aiTotalPhotos: aiStatus.totalPhotos,
+      aiFacesFound: aiStatus.facesFound,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -49,12 +61,11 @@ router.get('/stats', (req, res) => {
 /**
  * GET /api/media
  * Paginated media list
- * Query params: page (default 1), limit (default 60), type (all/photo/video)
  */
 router.get('/media', (req, res) => {
   try {
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 60));
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
     const type = ['all', 'photo', 'video'].includes(req.query.type) ? req.query.type : 'all';
 
     const items = db.getMediaPage(page, limit, type);
@@ -75,14 +86,37 @@ router.get('/media', (req, res) => {
 });
 
 /**
+ * POST /api/media/batch
+ * Fetch metadata for up to 500 media IDs in one query (used by Places map drawer)
+ */
+router.post('/media/batch', (req, res) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const items = db.getMediaByIds(ids);
+    res.json({ items: items.map(formatMediaItem) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
  * GET /api/media/:id
- * Single media item metadata
+ * Single media item metadata with detected faces/people
  */
 router.get('/media/:id', (req, res) => {
   try {
-    const item = db.getMediaById(parseInt(req.params.id));
+    const item = db.getMediaById(parseInt(req.params.id, 10));
     if (!item) return res.status(404).json({ error: 'Not found' });
-    res.json(formatMediaItem(item));
+
+    const formatted = formatMediaItem(item);
+    const faces = db.getFacesWithPersonByMedia(item.id).map(f => ({
+      faceId: f.id,
+      personId: f.person_id,
+      personName: f.person_name || (f.person_id ? `Person ${f.person_id}` : null),
+      avatarUrl: `/api/face-crop/${f.id}`,
+    }));
+
+    res.json({ ...formatted, faces });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -94,21 +128,31 @@ router.get('/media/:id', (req, res) => {
 
 /**
  * GET /api/thumb/:id
- * Thumbnail image (400px, lazy generated)
+ * Thumbnail image (320px, lazy generated, viewport priority + client abort support)
  */
 router.get('/thumb/:id', async (req, res) => {
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
   try {
-    const item = db.getMediaById(parseInt(req.params.id));
+    const item = db.getMediaById(parseInt(req.params.id, 10));
     if (!item) return res.status(404).json({ error: 'Not found' });
 
-    const thumbPath = await getThumbnail(item);
+    const priority = req.query.p === 'high' ? 'high' : 'normal';
+    const thumbPath = await getThumbnail(item, { priority, signal: controller.signal });
+
+    if (controller.signal.aborted || res.writableEnded) return;
     if (!thumbPath) return res.status(500).json({ error: 'Thumbnail generation failed' });
 
-    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
     res.type('image/jpeg');
     res.sendFile(thumbPath);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!controller.signal.aborted && !res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
   }
 });
 
@@ -118,13 +162,13 @@ router.get('/thumb/:id', async (req, res) => {
  */
 router.get('/preview/:id', async (req, res) => {
   try {
-    const item = db.getMediaById(parseInt(req.params.id));
+    const item = db.getMediaById(parseInt(req.params.id, 10));
     if (!item) return res.status(404).json({ error: 'Not found' });
 
     const previewPath = await getPreview(item);
     if (!previewPath) return res.status(500).json({ error: 'Preview generation failed' });
 
-    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
     res.type('image/jpeg');
     res.sendFile(previewPath);
   } catch (err) {
@@ -138,7 +182,7 @@ router.get('/preview/:id', async (req, res) => {
  */
 router.get('/full/:id', async (req, res) => {
   try {
-    const item = db.getMediaById(parseInt(req.params.id));
+    const item = db.getMediaById(parseInt(req.params.id, 10));
     if (!item) return res.status(404).json({ error: 'Not found' });
     if (item.media_type !== 'photo') return res.status(400).json({ error: 'Not a photo' });
 
@@ -160,29 +204,33 @@ router.get('/full/:id', async (req, res) => {
 
 /**
  * GET /api/video/:id
- * Video streaming with range request support
+ * Video streaming with validated range request support
  */
 router.get('/video/:id', (req, res) => {
   try {
-    const item = db.getMediaById(parseInt(req.params.id));
+    const item = db.getMediaById(parseInt(req.params.id, 10));
     if (!item) return res.status(404).json({ error: 'Not found' });
     if (item.media_type !== 'video') return res.status(400).json({ error: 'Not a video' });
 
     const filePath = item.file_path;
+    if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Media file not found on disk' });
+
     const stat = fs.statSync(filePath);
     const fileSize = stat.size;
     const mimeType = mime.lookup(filePath) || 'video/mp4';
 
     const range = req.headers.range;
-
     if (range) {
       const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
+      const start = parts[0] ? parseInt(parts[0], 10) : 0;
       const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+
+      if (isNaN(start) || isNaN(end) || start < 0 || start >= fileSize || end >= fileSize || start > end) {
+        res.status(416).set('Content-Range', `bytes */${fileSize}`).end();
+        return;
+      }
+
       const chunkSize = end - start + 1;
-
-      const stream = fs.createReadStream(filePath, { start, end });
-
       res.writeHead(206, {
         'Content-Range': `bytes ${start}-${end}/${fileSize}`,
         'Accept-Ranges': 'bytes',
@@ -191,6 +239,11 @@ router.get('/video/:id', (req, res) => {
         'Cache-Control': 'public, max-age=86400',
       });
 
+      const stream = fs.createReadStream(filePath, { start, end });
+      stream.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      res.on('close', () => stream.destroy());
       stream.pipe(res);
     } else {
       res.writeHead(200, {
@@ -200,7 +253,12 @@ router.get('/video/:id', (req, res) => {
         'Cache-Control': 'public, max-age=86400',
       });
 
-      fs.createReadStream(filePath).pipe(res);
+      const stream = fs.createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      res.on('close', () => stream.destroy());
+      stream.pipe(res);
     }
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -211,10 +269,6 @@ router.get('/video/:id', (req, res) => {
 // MEDIA SCAN
 // ════════════════════════════════════════
 
-/**
- * POST /api/scan
- * Trigger a media rescan
- */
 router.post('/scan', async (req, res) => {
   if (scanInProgress) {
     return res.status(409).json({ error: 'Scan already in progress' });
@@ -236,20 +290,15 @@ router.post('/scan', async (req, res) => {
 // PEOPLE (Face Clusters)
 // ════════════════════════════════════════
 
-/**
- * GET /api/people
- * List all recognized people with face count and representative thumbnail
- */
 router.get('/people', (req, res) => {
   try {
     const people = db.getAllPeople();
     res.json(people.map(p => ({
       id: p.id,
       name: p.name,
-      faceCount: p.face_count,
+      faceCount: p.photo_count || p.face_count,
       representativeFaceId: p.representative_face_id,
       repMediaId: p.rep_media_id,
-      // Provide a face crop URL for the avatar
       avatarUrl: p.representative_face_id ? `/api/face-crop/${p.representative_face_id}` : null,
       thumbUrl: p.rep_media_id ? `/api/thumb/${p.rep_media_id}` : null,
     })));
@@ -258,15 +307,11 @@ router.get('/people', (req, res) => {
   }
 });
 
-/**
- * GET /api/people/:id/media
- * Paginated photos of a specific person
- */
 router.get('/people/:id/media', (req, res) => {
   try {
-    const personId = parseInt(req.params.id);
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 60));
+    const personId = parseInt(req.params.id, 10);
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
 
     const person = db.getPersonById(personId);
     if (!person) return res.status(404).json({ error: 'Person not found' });
@@ -276,7 +321,7 @@ router.get('/people/:id/media', (req, res) => {
     const totalPages = Math.ceil(total / limit);
 
     res.json({
-      person: { id: person.id, name: person.name, faceCount: person.face_count },
+      person: { id: person.id, name: person.name, faceCount: total },
       items: items.map(formatMediaItem),
       page,
       limit,
@@ -289,49 +334,41 @@ router.get('/people/:id/media', (req, res) => {
   }
 });
 
-/**
- * PUT /api/people/:id
- * Rename a person
- */
 router.put('/people/:id', (req, res) => {
   try {
-    const personId = parseInt(req.params.id);
-    const { name } = req.body;
+    const personId = parseInt(req.params.id, 10);
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const cleanName = rawName || null;
 
     const person = db.getPersonById(personId);
     if (!person) return res.status(404).json({ error: 'Person not found' });
 
-    db.updatePersonName(personId, name || null);
-    res.json({ id: personId, name: name || null });
+    db.updatePersonName(personId, cleanName);
+    res.json({ id: personId, name: cleanName });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-/**
- * POST /api/people/merge
- * Merge two person clusters
- */
 router.post('/people/merge', (req, res) => {
   try {
-    const { sourceId, targetId } = req.body;
-    if (!sourceId || !targetId) return res.status(400).json({ error: 'sourceId and targetId required' });
+    const { sourceId, targetId } = req.body || {};
+    if (!sourceId || !targetId || sourceId === targetId) {
+      return res.status(400).json({ error: 'Distinct sourceId and targetId required' });
+    }
 
     const source = db.getPersonById(sourceId);
     const target = db.getPersonById(targetId);
     if (!source || !target) return res.status(404).json({ error: 'Person not found' });
 
-    // Move all faces from source to target
     const faces = db.getFacesByPerson(sourceId);
     for (const face of faces) {
       db.updateFacePerson(face.id, targetId);
     }
 
-    // Update target face count
     db.updatePersonFaceCount(targetId);
-
-    // Delete source person
     db.deletePerson(sourceId);
+    invalidateCache();
 
     res.json({ message: 'Merged', targetId, newFaceCount: db.getMediaCountByPerson(targetId) });
   } catch (err) {
@@ -339,57 +376,20 @@ router.post('/people/merge', (req, res) => {
   }
 });
 
-/**
- * GET /api/face-crop/:faceId
- * Cropped face image from the original photo
- */
 router.get('/face-crop/:faceId', async (req, res) => {
   try {
-    const face = db.getFaceById(parseInt(req.params.faceId));
+    const face = db.getFaceById(parseInt(req.params.faceId, 10));
     if (!face) return res.status(404).json({ error: 'Face not found' });
 
     const media = db.getMediaById(face.media_id);
     if (!media) return res.status(404).json({ error: 'Media not found' });
 
-    // Get image dimensions
-    const meta = await sharp(media.file_path).metadata();
-    const imgW = meta.width;
-    const imgH = meta.height;
+    const facePath = await getFaceCrop(face, media);
+    if (!facePath) return res.status(500).json({ error: 'Face crop failed' });
 
-    // Convert normalized bbox to pixel coords with padding
-    const padding = 0.3; // 30% padding around face
-    let x = Math.round(face.bbox_x * imgW);
-    let y = Math.round(face.bbox_y * imgH);
-    let w = Math.round(face.bbox_w * imgW);
-    let h = Math.round(face.bbox_h * imgH);
-
-    // Add padding
-    const padW = Math.round(w * padding);
-    const padH = Math.round(h * padding);
-    x = Math.max(0, x - padW);
-    y = Math.max(0, y - padH);
-    w = Math.min(imgW - x, w + padW * 2);
-    h = Math.min(imgH - y, h + padH * 2);
-
-    // Make it square (use the larger dimension)
-    const size = Math.max(w, h);
-    const cx = x + w / 2;
-    const cy = y + h / 2;
-    x = Math.max(0, Math.round(cx - size / 2));
-    y = Math.max(0, Math.round(cy - size / 2));
-    w = Math.min(imgW - x, size);
-    h = Math.min(imgH - y, size);
-
-    const croppedBuffer = await sharp(media.file_path)
-      .rotate()
-      .extract({ left: x, top: y, width: w, height: h })
-      .resize(200, 200, { fit: 'cover' })
-      .jpeg({ quality: 85 })
-      .toBuffer();
-
-    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
     res.type('image/jpeg');
-    res.send(croppedBuffer);
+    res.sendFile(facePath);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -399,20 +399,14 @@ router.get('/face-crop/:faceId', async (req, res) => {
 // TIMELINE
 // ════════════════════════════════════════
 
-/**
- * GET /api/timeline
- * Timeline data — supports month, day, and continuous modes
- * Query: mode=month|day|continuous, page, limit, period (for specific month/day)
- */
 router.get('/timeline', (req, res) => {
   try {
     const mode = ['month', 'day', 'continuous'].includes(req.query.mode) ? req.query.mode : 'month';
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 60));
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 60));
 
     if (mode === 'month') {
-      // Return month summaries, optionally with media for a specific month
-      const period = req.query.period; // e.g., "2025-06"
+      const period = req.query.period;
       if (period) {
         const items = db.getMediaByMonth(period, page, limit);
         const total = db.getMediaCountByMonth(period);
@@ -434,17 +428,22 @@ router.get('/timeline', (req, res) => {
             photos: t.photos,
             videos: t.videos,
             thumbUrl: t.first_media_id ? `/api/thumb/${t.first_media_id}` : null,
+            previewIds: t.preview_ids || [],
+            previewThumbs: (t.preview_ids || []).map(id => `/api/thumb/${id}`),
           })),
         });
       }
     } else if (mode === 'day') {
-      const period = req.query.period; // e.g., "2025-06-15"
+      const period = req.query.period;
       if (period) {
         const items = db.getMediaByDay(period, page, limit);
+        const total = db.getMediaCountByDay(period);
         res.json({
           mode: 'day',
           period,
           items: items.map(formatMediaItem),
+          total,
+          hasMore: page * limit < total,
           page,
         });
       } else {
@@ -457,11 +456,12 @@ router.get('/timeline', (req, res) => {
             photos: t.photos,
             videos: t.videos,
             thumbUrl: t.first_media_id ? `/api/thumb/${t.first_media_id}` : null,
+            previewIds: t.preview_ids || [],
+            previewThumbs: (t.preview_ids || []).map(id => `/api/thumb/${id}`),
           })),
         });
       }
     } else {
-      // Continuous: paginated list of all media, ordered by date
       const items = db.getTimelineContinuous(page, limit);
       const total = db.getTimelineContinuousCount();
       res.json({
@@ -483,56 +483,23 @@ router.get('/timeline', (req, res) => {
 
 /**
  * GET /api/locations
- * All media with GPS coordinates, clustered by proximity
+ * Returns compact point dataset for client-side dynamic map zoom clustering.
  */
 router.get('/locations', (req, res) => {
   try {
     const media = db.getMediaWithLocation();
+    const points = media.map(m => ({
+      id: m.id,
+      lat: m.latitude,
+      lng: m.longitude,
+      type: m.media_type,
+      date: m.date_taken || m.date_modified,
+    }));
 
-    // Cluster nearby locations (within ~1km)
-    const clusters = [];
-    const used = new Set();
-
-    for (let i = 0; i < media.length; i++) {
-      if (used.has(i)) continue;
-
-      const cluster = {
-        latitude: media[i].latitude,
-        longitude: media[i].longitude,
-        count: 1,
-        items: [media[i].id],
-        thumbUrl: `/api/thumb/${media[i].id}`,
-      };
-
-      for (let j = i + 1; j < media.length; j++) {
-        if (used.has(j)) continue;
-        const dist = haversineDistance(
-          media[i].latitude, media[i].longitude,
-          media[j].latitude, media[j].longitude
-        );
-        if (dist < 1.0) { // Within 1km
-          cluster.count++;
-          cluster.items.push(media[j].id);
-          used.add(j);
-        }
-      }
-
-      used.add(i);
-      // Average the cluster center
-      if (cluster.items.length > 1) {
-        let sumLat = 0, sumLng = 0;
-        for (const id of cluster.items) {
-          const m = media.find(x => x.id === id);
-          if (m) { sumLat += m.latitude; sumLng += m.longitude; }
-        }
-        cluster.latitude = sumLat / cluster.items.length;
-        cluster.longitude = sumLng / cluster.items.length;
-      }
-
-      clusters.push(cluster);
-    }
-
-    res.json({ clusters, totalWithLocation: media.length });
+    res.json({
+      totalWithLocation: points.length,
+      points,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -542,10 +509,6 @@ router.get('/locations', (req, res) => {
 // AI STATUS
 // ════════════════════════════════════════
 
-/**
- * GET /api/ai/status
- * AI indexing progress
- */
 router.get('/ai/status', (req, res) => {
   try {
     res.json(aiIndexer.getStatus());
@@ -554,27 +517,19 @@ router.get('/ai/status', (req, res) => {
   }
 });
 
-/**
- * POST /api/ai/start
- * Start/resume AI indexing
- */
 router.post('/ai/start', (req, res) => {
   try {
-    aiIndexer.start();
-    res.json({ message: 'AI indexing started' });
+    const result = aiIndexer.start();
+    res.json({ message: 'AI indexing started', ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-/**
- * POST /api/ai/stop
- * Stop AI indexing
- */
 router.post('/ai/stop', (req, res) => {
   try {
-    aiIndexer.stop();
-    res.json({ message: 'AI indexing stopping' });
+    const result = aiIndexer.stop();
+    res.json({ message: 'AI indexing stopping', ...result });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -601,7 +556,7 @@ function formatMediaItem(item) {
     latitude: item.latitude || null,
     longitude: item.longitude || null,
     thumbUrl: `/api/thumb/${item.id}`,
-    previewUrl: item.media_type === 'photo' ? `/api/preview/${item.id}` : null,
+    previewUrl: `/api/preview/${item.id}`,
     fullUrl: item.media_type === 'photo' ? `/api/full/${item.id}` : null,
     videoUrl: item.media_type === 'video' ? `/api/video/${item.id}` : null,
   };
@@ -619,20 +574,6 @@ function formatDuration(seconds) {
   const mins = Math.floor(seconds / 60);
   const secs = Math.floor(seconds % 60);
   return `${mins}:${secs.toString().padStart(2, '0')}`;
-}
-
-/**
- * Haversine distance between two GPS coordinates in km
- */
-function haversineDistance(lat1, lon1, lat2, lon2) {
-  const R = 6371; // Earth radius in km
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-    Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
 }
 
 module.exports = router;

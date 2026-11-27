@@ -1,10 +1,12 @@
 const express = require('express');
 const path = require('path');
+const config = require('./src/config');
 const apiRoutes = require('./src/routes/api');
 const { scanMedia } = require('./src/scanner');
 const aiIndexer = require('./src/ai/indexer');
+const { startThumbPrewarmer } = require('./src/thumbnailer');
 
-const PORT = process.env.PORT || 3001;
+const PORT = config.PORT;
 const HOST = '0.0.0.0';
 
 const app = express();
@@ -43,17 +45,18 @@ app.listen(PORT, HOST, async () => {
   ╚══════════════════════════════════════════════════════╝
   `);
 
-  // Run initial scan in background
-  console.log('🔍 Starting initial media scan...\n');
-  try {
-    await scanMedia();
-  } catch (err) {
-    console.error('Initial scan failed:', err.message);
-  }
+  // Ensure the independent background AI face-indexer daemon is running
+  console.log('🧠 Ensuring background AI face-indexer daemon is active...');
+  aiIndexer.ensureDaemonRunning();
 
-  // Start AI face indexer as persistent background task
-  console.log('🧠 Starting AI face indexer (background)...\n');
-  aiIndexer.start();
+  // Start gentle idle thumbnail pre-warmer
+  startThumbPrewarmer();
+
+  // Run initial scan non-blocking in background
+  console.log('🔍 Starting initial media scan...\n');
+  scanMedia().catch(err => {
+    console.error('Initial scan failed:', err.message);
+  });
 });
 
 /**

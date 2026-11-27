@@ -3,30 +3,61 @@ const path = require('path');
 const sharp = require('sharp');
 const ffmpeg = require('fluent-ffmpeg');
 const exifr = require('exifr');
+const config = require('./config');
 const db = require('./db');
+const { isHeic } = require('./heic');
 
-const MEDIA_PATH = process.env.MEDIA_PATH || '/media/pasan/PHOTOS/';
+const MEDIA_PATH = config.MEDIA_PATH;
 
 // Supported extensions
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif', '.avif', '.dng']);
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.avi', '.mkv', '.webm', '.m4v']);
 const IGNORE_DIRS = new Set(['.Spotlight-V100', '.Trashes', '.fseventsd', '@eaDir', '.DS_Store']);
 
+function parseIso6709(str) {
+  if (!str || typeof str !== 'string') return null;
+  const m = str.match(/([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const lat = parseFloat(m[1]);
+  const lng = parseFloat(m[2]);
+  if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { latitude: lat, longitude: lng };
+}
+
 /**
- * Get video metadata via ffprobe
+ * Get video metadata via ffprobe (dimensions, duration, creation_time, GPS)
  */
 function probeVideo(filePath) {
   return new Promise((resolve) => {
     ffmpeg.ffprobe(filePath, (err, metadata) => {
       if (err) {
-        resolve({ width: null, height: null, duration: null });
+        resolve({ width: null, height: null, duration: null, dateTaken: null, latitude: null, longitude: null });
         return;
       }
       const videoStream = metadata.streams.find(s => s.codec_type === 'video');
+      const formatTags = metadata.format?.tags || {};
+      const streamTags = videoStream?.tags || {};
+
+      let dateTaken = formatTags.creation_time || streamTags.creation_time || null;
+      if (dateTaken) {
+        const parsed = new Date(dateTaken);
+        if (!isNaN(parsed)) dateTaken = parsed.toISOString();
+      }
+
+      const locStr =
+        formatTags['com.apple.quicktime.location.ISO6709'] ||
+        formatTags.location ||
+        streamTags['com.apple.quicktime.location.ISO6709'] ||
+        streamTags.location;
+      const gps = parseIso6709(locStr);
+
       resolve({
         width: videoStream?.width || null,
         height: videoStream?.height || null,
         duration: metadata.format?.duration || null,
+        dateTaken,
+        latitude: gps ? gps.latitude : null,
+        longitude: gps ? gps.longitude : null,
       });
     });
   });
@@ -39,24 +70,43 @@ async function probePhoto(filePath) {
   let width = null, height = null, dateTaken = null;
   let latitude = null, longitude = null;
 
-  // Get dimensions via Sharp (fast)
-  try {
-    const meta = await sharp(filePath).metadata();
-    width = meta.width || null;
-    height = meta.height || null;
-  } catch (err) {
-    console.warn(`  ⚠ Sharp metadata failed for: ${path.basename(filePath)} — ${err.message}`);
+  // Get dimensions via Sharp for non-HEIC files (Sharp lacks libde265 on Linux)
+  if (!isHeic(filePath)) {
+    try {
+      const meta = await sharp(filePath).metadata();
+      width = meta.width || null;
+      height = meta.height || null;
+    } catch (err) {
+      console.warn(`  ⚠ Sharp metadata failed for: ${path.basename(filePath)} — ${err.message}`);
+    }
   }
 
-  // Get EXIF date + GPS via exifr (supports HEIC natively, auto-converts GPS DMS→decimal)
+  // Get EXIF date + GPS + fallback dimensions via exifr (supports HEIC natively)
   try {
     const exif = await exifr.parse(filePath, {
-      pick: ['DateTimeOriginal', 'CreateDate', 'ModifyDate', 'GPSLatitude', 'GPSLongitude'],
+      pick: [
+        'DateTimeOriginal', 'CreateDate', 'ModifyDate',
+        'GPSLatitude', 'GPSLongitude',
+        'ExifImageWidth', 'ExifImageHeight', 'ImageWidth', 'ImageHeight', 'Orientation',
+      ],
       translateValues: true,
       reviveValues: true,
     });
 
     if (exif) {
+      if (!width || !height) {
+        const w = exif.ExifImageWidth || exif.ImageWidth || null;
+        const h = exif.ExifImageHeight || exif.ImageHeight || null;
+        const orient = exif.Orientation;
+        const isRotated =
+          (typeof orient === 'number' && orient >= 5) ||
+          (typeof orient === 'string' && /90|270/.test(orient));
+        if (w && h) {
+          width = isRotated ? h : w;
+          height = isRotated ? w : h;
+        }
+      }
+
       // Date extraction — prefer DateTimeOriginal, fall back to CreateDate
       const dateVal = exif.DateTimeOriginal || exif.CreateDate || exif.ModifyDate;
       if (dateVal instanceof Date && !isNaN(dateVal)) {
@@ -140,19 +190,18 @@ async function scanMedia(progressCallback) {
   const files = collectMediaFiles(MEDIA_PATH);
   console.log(`   Found ${files.length} media files`);
 
+  // Load all existing DB entries in one query instead of N individual lookups
+  const existingRows = db.getAllMediaPathsAndSizes();
+  const existingMap = new Map(existingRows.map(r => [r.file_path, r]));
+
   // Remove DB entries for files that no longer exist
-  const existingPaths = new Set(db.getAllPaths());
   const currentPaths = new Set(files.map(f => f.path));
   let removed = 0;
-  for (const existingPath of existingPaths) {
-    if (!currentPaths.has(existingPath)) {
-      // Clear AI scan data for removed files
-      const existing = db.getMediaByPath(existingPath);
-      if (existing) {
-        db.deleteFacesByMedia(existing.id);
-        db.clearAiScanForMedia(existing.id);
-      }
-      db.deleteByPath(existingPath);
+  for (const existingRow of existingRows) {
+    if (!currentPaths.has(existingRow.file_path)) {
+      db.deleteFacesByMedia(existingRow.id);
+      db.clearAiScanForMedia(existingRow.id);
+      db.deleteByPath(existingRow.file_path);
       removed++;
     }
   }
@@ -169,7 +218,7 @@ async function scanMedia(progressCallback) {
   for (const file of files) {
     try {
       const stat = fs.statSync(file.path);
-      const existing = db.getMediaByPath(file.path);
+      const existing = existingMap.get(file.path);
 
       // Skip if already scanned and file size matches (hasn't changed)
       if (existing && existing.file_size === stat.size) {
@@ -199,6 +248,10 @@ async function scanMedia(progressCallback) {
         width = meta.width;
         height = meta.height;
         duration = meta.duration;
+        dateTaken = meta.dateTaken;
+        latitude = meta.latitude;
+        longitude = meta.longitude;
+        if (latitude !== null) gpsFound++;
       }
 
       db.upsertMedia({

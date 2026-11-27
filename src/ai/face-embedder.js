@@ -1,22 +1,29 @@
 /**
- * Face Embedder — ArcFace R100 ONNX model
+ * Face Embedder — MobileFaceNet / ArcFace ONNX model
  *
- * Takes a face image (with landmarks for alignment) and produces a 512-dimensional
- * embedding vector for face recognition/clustering.
+ * Aligns each detected face via 5-point least-squares similarity transform
+ * into a 112x112 RGB crop and extracts an L2-normalized 512-dim embedding vector.
  */
+const fs = require('fs');
 const ort = require('onnxruntime-node');
-const sharp = require('sharp');
 const path = require('path');
+const { loadNormalizedImage } = require('./face-detector');
 
-const MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'arcface_r100_v1.onnx');
+const MODELS_DIR = path.join(__dirname, '..', '..', 'models');
+const MODEL_CANDIDATES = [
+  path.join(MODELS_DIR, 'w600k_mbf.onnx'),
+  path.join(MODELS_DIR, 'arcface_r100_v1.onnx'),
+];
+
 const FACE_SIZE = 112;
+const MIN_MODEL_BYTES = 500 * 1024;
 
 let session = null;
 let inputName = null;
 let loadFailed = false;
 
-// Standard alignment reference points for ArcFace 112x112
-// These are the "ideal" positions of [left_eye, right_eye, nose, left_mouth, right_mouth]
+// InsightFace ArcFace 112x112 reference coordinates:
+// [left_eye, right_eye, nose, left_mouth, right_mouth]
 const REF_POINTS = [
   [38.2946, 51.6963],
   [73.5318, 51.5014],
@@ -25,33 +32,38 @@ const REF_POINTS = [
   [70.7299, 92.2041],
 ];
 
+function resolveModelPath() {
+  for (const candidate of MODEL_CANDIDATES) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).size >= MIN_MODEL_BYTES) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 /**
  * Initialize the ONNX session (lazy, cached)
  */
 async function ensureSession() {
   if (session) return;
-  if (loadFailed) throw new Error('ArcFace model failed to load (previous attempt failed)');
+  if (loadFailed) throw new Error('Face embedding model failed to load (previous attempt failed)');
 
-  // Validate model file exists and is not empty
-  const fs = require('fs');
-  if (!fs.existsSync(MODEL_PATH)) {
+  const modelPath = resolveModelPath();
+  if (!modelPath) {
     loadFailed = true;
-    throw new Error(`ArcFace model not found at ${MODEL_PATH}. Run: npm run download-models`);
-  }
-  const stat = fs.statSync(MODEL_PATH);
-  if (stat.size < 100000) {
-    loadFailed = true;
-    throw new Error(`ArcFace model file is too small (${stat.size} bytes) — likely corrupt. Delete and re-run: npm run download-models`);
+    throw new Error(`Face embedding model not found in ${MODELS_DIR}. Run: npm run download-models`);
   }
 
-  console.log('🧠 Loading ArcFace embedding model...');
+  console.log(`🧠 Loading face embedding model (${path.basename(modelPath)})...`);
   try {
-    session = await ort.InferenceSession.create(MODEL_PATH, {
+    session = await ort.InferenceSession.create(modelPath, {
       executionProviders: ['cpu'],
       graphOptimizationLevel: 'all',
+      intraOpNumThreads: 2,
+      interOpNumThreads: 1,
     });
     inputName = session.inputNames[0];
-    console.log(`   ✅ ArcFace loaded (input: ${inputName})`);
+    console.log(`   ✅ Embedder loaded (input: ${inputName})`);
   } catch (err) {
     loadFailed = true;
     throw err;
@@ -59,188 +71,132 @@ async function ensureSession() {
 }
 
 /**
- * Compute a 2D affine transformation matrix from source to destination points.
- * Uses least-squares fitting for the similarity transform (rotation, scale, translation).
+ * Compute centered 2D similarity transform (rotation, uniform scale, translation)
+ * fitting all 5 facial landmarks onto REF_POINTS via least squares.
  *
- * @param {Array} src - Source points [[x1,y1], [x2,y2], ...]
- * @param {Array} dst - Destination points [[x1,y1], [x2,y2], ...]
- * @returns {Array} 2x3 affine matrix [[a, b, tx], [c, d, ty]]
+ * Mapping:
+ *   dst_x = a * src_x - b * src_y + tx
+ *   dst_y = b * src_x + a * src_y + ty
  */
 function estimateSimilarityTransform(src, dst) {
-  const n = src.length;
+  const n = Math.min(src.length, dst.length);
+  if (n < 2) return null;
 
-  // Build the system of equations for least-squares
-  // We want to find [a, b, tx, ty] such that:
-  //   dst_x = a * src_x - b * src_y + tx
-  //   dst_y = b * src_x + a * src_y + ty
-  let sumSrcX = 0, sumSrcY = 0, sumDstX = 0, sumDstY = 0;
-  let sumSrcXSrcX = 0, sumSrcYSrcY = 0;
-  let sumSrcXDstX = 0, sumSrcYDstX = 0;
-  let sumSrcXDstY = 0, sumSrcYDstY = 0;
+  let srcCx = 0, srcCy = 0, dstCx = 0, dstCy = 0;
+  for (let i = 0; i < n; i++) {
+    srcCx += src[i][0];
+    srcCy += src[i][1];
+    dstCx += dst[i][0];
+    dstCy += dst[i][1];
+  }
+  srcCx /= n;
+  srcCy /= n;
+  dstCx /= n;
+  dstCy /= n;
+
+  let srcVar = 0;
+  let numA = 0;
+  let numB = 0;
 
   for (let i = 0; i < n; i++) {
-    const sx = src[i][0], sy = src[i][1];
-    const dx = dst[i][0], dy = dst[i][1];
-    sumSrcX += sx; sumSrcY += sy;
-    sumDstX += dx; sumDstY += dy;
-    sumSrcXSrcX += sx * sx; sumSrcYSrcY += sy * sy;
-    sumSrcXDstX += sx * dx; sumSrcYDstX += sy * dx;
-    sumSrcXDstY += sx * dy; sumSrcYDstY += sy * dy;
+    const sx = src[i][0] - srcCx;
+    const sy = src[i][1] - srcCy;
+    const dx = dst[i][0] - dstCx;
+    const dy = dst[i][1] - dstCy;
+    srcVar += sx * sx + sy * sy;
+    numA += sx * dx + sy * dy;
+    numB += sx * dy - sy * dx;
   }
 
-  const sumSrcSq = sumSrcXSrcX + sumSrcYSrcY;
-  const denom = n * sumSrcSq - sumSrcX * sumSrcX - sumSrcY * sumSrcY;
+  if (srcVar < 1e-6) return null;
 
-  if (Math.abs(denom) < 1e-10) {
-    // Degenerate case, return identity
-    return [[1, 0, 0], [0, 1, 0]];
-  }
+  const a = numA / srcVar;
+  const b = numB / srcVar;
+  const tx = dstCx - (a * srcCx - b * srcCy);
+  const ty = dstCy - (b * srcCx + a * srcCy);
 
-  const a = (sumSrcSq * 0 + n * (sumSrcXDstX + sumSrcYDstY) - sumSrcX * sumDstX - sumSrcY * sumDstY) / (n * sumSrcSq - sumSrcX * sumSrcX - sumSrcY * sumSrcY);
-  const b = (n * (sumSrcXDstY - sumSrcYDstX) - sumSrcX * sumDstY + sumSrcY * sumDstX) / (n * sumSrcSq - sumSrcX * sumSrcX - sumSrcY * sumSrcY);
-
-  // Simpler approach: compute scale + rotation from point pairs
-  // Use the first two points (eyes) for a robust estimate
-  const srcDx = src[1][0] - src[0][0];
-  const srcDy = src[1][1] - src[0][1];
-  const dstDx = dst[1][0] - dst[0][0];
-  const dstDy = dst[1][1] - dst[0][1];
-
-  const srcDist = Math.sqrt(srcDx * srcDx + srcDy * srcDy);
-  const dstDist = Math.sqrt(dstDx * dstDx + dstDy * dstDy);
-
-  if (srcDist < 1e-6) return [[1, 0, 0], [0, 1, 0]];
-
-  const scale = dstDist / srcDist;
-  const angle = Math.atan2(dstDy, dstDx) - Math.atan2(srcDy, srcDx);
-
-  const cosA = scale * Math.cos(angle);
-  const sinA = scale * Math.sin(angle);
-
-  // Compute translation using centroid
-  const srcCx = sumSrcX / n;
-  const srcCy = sumSrcY / n;
-  const dstCx = sumDstX / n;
-  const dstCy = sumDstY / n;
-
-  const tx = dstCx - cosA * srcCx + sinA * srcCy;
-  const ty = dstCy - sinA * srcCx - cosA * srcCy;
-
-  return [[cosA, -sinA, tx], [sinA, cosA, ty]];
+  return { a, b, tx, ty };
 }
 
 /**
- * Apply affine transform to crop and align a face from an image buffer.
- * Uses Sharp for the actual image manipulation.
- *
- * @param {string|Buffer} imageInput - Original image path or buffer
- * @param {Array} landmarks - 5 facial landmarks [{x, y}] in normalized coords (0-1)
- * @param {number} imgWidth - Original image width
- * @param {number} imgHeight - Original image height
- * @returns {Promise<Buffer>} - Aligned 112x112 face as raw RGB buffer
+ * Bilinearly warp the 112x112 aligned face directly from the upright RGB buffer
+ * into an NCHW normalized Float32Array: (pixel - 127.5) / 128.0.
  */
-async function alignFace(imageInput, landmarks, imgWidth, imgHeight) {
-  // Convert normalized landmarks to pixel coordinates
-  const srcPoints = landmarks.map(l => [l.x * imgWidth, l.y * imgHeight]);
+function warpFaceToTensorData(img, landmarks) {
+  const srcPoints = landmarks.map(l => [l.x * img.width, l.y * img.height]);
+  const transform = estimateSimilarityTransform(srcPoints, REF_POINTS);
+  if (!transform) return null;
 
-  // Compute affine matrix from source landmarks to reference points
-  const M = estimateSimilarityTransform(srcPoints, REF_POINTS);
+  const { a, b, tx, ty } = transform;
+  const det = a * a + b * b;
+  if (det < 1e-10) return null;
 
-  // Instead of full affine warp (which Sharp doesn't support directly),
-  // we'll extract a region around the face, resize, and use the landmarks
-  // to compute a crop that approximates alignment
-
-  // Compute the bounding box of where the aligned face should come from
-  // by inverting the transform on the 112x112 corners
-  const det = M[0][0] * M[1][1] - M[0][1] * M[1][0];
-  if (Math.abs(det) < 1e-10) {
-    // Fallback: simple center crop
-    const cx = (srcPoints[0][0] + srcPoints[1][0]) / 2;
-    const cy = (srcPoints[0][1] + srcPoints[1][1]) / 2;
-    const eyeDist = Math.sqrt(
-      Math.pow(srcPoints[1][0] - srcPoints[0][0], 2) +
-      Math.pow(srcPoints[1][1] - srcPoints[0][1], 2)
-    );
-    const size = Math.max(eyeDist * 3.5, 50);
-    const left = Math.max(0, Math.round(cx - size / 2));
-    const top = Math.max(0, Math.round(cy - size * 0.4));
-    const right = Math.min(imgWidth, Math.round(cx + size / 2));
-    const bottom = Math.min(imgHeight, Math.round(top + size));
-
-    return sharp(imageInput)
-      .extract({ left, top, width: right - left, height: bottom - top })
-      .resize(FACE_SIZE, FACE_SIZE, { fit: 'cover' })
-      .removeAlpha()
-      .raw()
-      .toBuffer();
-  }
-
-  // Inverse transform matrix
-  const invDet = 1 / det;
-  const invM = [
-    [M[1][1] * invDet, -M[0][1] * invDet, (M[0][1] * M[1][2] - M[1][1] * M[0][2]) * invDet],
-    [-M[1][0] * invDet, M[0][0] * invDet, (M[1][0] * M[0][2] - M[0][0] * M[1][2]) * invDet],
-  ];
-
-  // Find the bounding box in source image that maps to the 112x112 output
-  const corners = [[0, 0], [FACE_SIZE, 0], [FACE_SIZE, FACE_SIZE], [0, FACE_SIZE]];
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-
-  for (const [cx, cy] of corners) {
-    const sx = invM[0][0] * cx + invM[0][1] * cy + invM[0][2];
-    const sy = invM[1][0] * cx + invM[1][1] * cy + invM[1][2];
-    minX = Math.min(minX, sx);
-    minY = Math.min(minY, sy);
-    maxX = Math.max(maxX, sx);
-    maxY = Math.max(maxY, sy);
-  }
-
-  // Clamp to image bounds
-  const left = Math.max(0, Math.floor(minX));
-  const top = Math.max(0, Math.floor(minY));
-  const right = Math.min(imgWidth, Math.ceil(maxX));
-  const bottom = Math.min(imgHeight, Math.ceil(maxY));
-  const cropW = right - left;
-  const cropH = bottom - top;
-
-  if (cropW < 10 || cropH < 10) {
-    // Face too small, return null
-    return null;
-  }
-
-  // Extract the region and resize to 112x112
-  return sharp(imageInput)
-    .extract({ left, top, width: cropW, height: cropH })
-    .resize(FACE_SIZE, FACE_SIZE, { fit: 'cover', position: 'centre' })
-    .removeAlpha()
-    .raw()
-    .toBuffer();
-}
-
-/**
- * Get face embedding from an aligned face buffer
- *
- * @param {Buffer} faceRgbBuffer - Raw RGB buffer of 112x112 aligned face
- * @returns {Promise<Float32Array>} - L2-normalized 512-dim embedding
- */
-async function getEmbeddingFromAligned(faceRgbBuffer) {
-  await ensureSession();
+  const invA = a / det;
+  const invB = b / det;
 
   const pixelCount = FACE_SIZE * FACE_SIZE;
   const float32 = new Float32Array(3 * pixelCount);
+  const data = img.data;
+  const w = img.width;
+  const h = img.height;
+  const ch = img.channels || 3;
+  const invStd = 1 / 128.0;
 
-  // Convert HWC RGB to NCHW, normalize: (pixel - 127.5) / 128.0
-  for (let i = 0; i < pixelCount; i++) {
-    float32[i] = (faceRgbBuffer[i * 3] - 127.5) / 128.0;                    // R
-    float32[pixelCount + i] = (faceRgbBuffer[i * 3 + 1] - 127.5) / 128.0;   // G
-    float32[2 * pixelCount + i] = (faceRgbBuffer[i * 3 + 2] - 127.5) / 128.0; // B
+  for (let outY = 0; outY < FACE_SIZE; outY++) {
+    const dy = outY - ty;
+    for (let outX = 0; outX < FACE_SIZE; outX++) {
+      const dx = outX - tx;
+      const sx = invA * dx + invB * dy;
+      const sy = -invB * dx + invA * dy;
+
+      const x0 = Math.max(0, Math.min(w - 1, Math.floor(sx)));
+      const y0 = Math.max(0, Math.min(h - 1, Math.floor(sy)));
+      const x1 = Math.max(0, Math.min(w - 1, x0 + 1));
+      const y1 = Math.max(0, Math.min(h - 1, y0 + 1));
+
+      const wx = Math.max(0, Math.min(1, sx - x0));
+      const wy = Math.max(0, Math.min(1, sy - y0));
+      const w00 = (1 - wx) * (1 - wy);
+      const w10 = wx * (1 - wy);
+      const w01 = (1 - wx) * wy;
+      const w11 = wx * wy;
+
+      const idx00 = (y0 * w + x0) * ch;
+      const idx10 = (y0 * w + x1) * ch;
+      const idx01 = (y1 * w + x0) * ch;
+      const idx11 = (y1 * w + x1) * ch;
+
+      const r = data[idx00] * w00 + data[idx10] * w10 + data[idx01] * w01 + data[idx11] * w11;
+      const g = data[idx00 + 1] * w00 + data[idx10 + 1] * w10 + data[idx01 + 1] * w01 + data[idx11 + 1] * w11;
+      const bl = data[idx00 + 2] * w00 + data[idx10 + 2] * w10 + data[idx01 + 2] * w01 + data[idx11 + 2] * w11;
+
+      const outIdx = outY * FACE_SIZE + outX;
+      float32[outIdx] = (r - 127.5) * invStd;
+      float32[pixelCount + outIdx] = (g - 127.5) * invStd;
+      float32[2 * pixelCount + outIdx] = (bl - 127.5) * invStd;
+    }
   }
 
-  const inputTensor = new ort.Tensor('float32', float32, [1, 3, FACE_SIZE, FACE_SIZE]);
-  const feeds = {};
-  feeds[inputName] = inputTensor;
+  return float32;
+}
 
-  const results = await session.run(feeds);
+/**
+ * Extract L2-normalized 512-dim embedding from image path, Buffer, or loadNormalizedImage result
+ */
+async function getEmbedding(imageInput, landmarks) {
+  if (!landmarks || landmarks.length < 5) return null;
+  await ensureSession();
+
+  const img =
+    imageInput && Buffer.isBuffer(imageInput.data) && imageInput.width && imageInput.height
+      ? imageInput
+      : await loadNormalizedImage(imageInput, 1280);
+
+  const tensorData = warpFaceToTensorData(img, landmarks);
+  if (!tensorData) return null;
+
+  const inputTensor = new ort.Tensor('float32', tensorData, [1, 3, FACE_SIZE, FACE_SIZE]);
+  const results = await session.run({ [inputName]: inputTensor });
   const outputName = session.outputNames[0];
   const embedding = new Float32Array(results[outputName].data);
 
@@ -260,30 +216,14 @@ async function getEmbeddingFromAligned(faceRgbBuffer) {
 }
 
 /**
- * Get face embedding from an image with landmarks
- *
- * @param {string|Buffer} imageInput - Image path or buffer
- * @param {Array} landmarks - 5 facial landmarks [{x, y}] in normalized coords
- * @returns {Promise<Float32Array|null>} - 512-dim embedding or null if alignment fails
- */
-async function getEmbedding(imageInput, landmarks) {
-  const meta = await sharp(imageInput).metadata();
-
-  const alignedBuffer = await alignFace(imageInput, landmarks, meta.width, meta.height);
-  if (!alignedBuffer) return null;
-
-  return getEmbeddingFromAligned(alignedBuffer);
-}
-
-/**
  * Release the ONNX session
  */
 async function dispose() {
   if (session) {
     await session.release();
     session = null;
-    console.log('   ArcFace session released');
+    console.log('   Embedder session released');
   }
 }
 
-module.exports = { getEmbedding, alignFace, getEmbeddingFromAligned, dispose };
+module.exports = { getEmbedding, estimateSimilarityTransform, dispose, resolveModelPath };

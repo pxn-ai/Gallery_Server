@@ -1,100 +1,114 @@
 /**
  * Download ONNX models for face detection and recognition
- * Models are downloaded from GitHub releases / ONNX Model Zoo
+ * Uses lightweight InsightFace buffalo_sc / buffalo_s models optimized for Raspberry Pi.
  */
-const https = require('https');
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { Readable } = require('stream');
+const { finished } = require('stream/promises');
 
 const MODELS_DIR = path.join(__dirname, '..', 'models');
+const MIN_MODEL_BYTES = 500 * 1024; // 500 KB sanity threshold
 
 const MODELS = [
   {
-    name: 'scrfd_500m_bnkps_shape640x640.onnx',
-    // SCRFD-500M face detection model from InsightFace
-    url: 'https://github.com/deepinsight/insightface/releases/download/v0.7/scrfd_500m_bnkps_shape640x640.onnx',
+    name: 'det_500m.onnx',
+    urls: [
+      'https://huggingface.co/WePrompt/buffalo_sc/resolve/main/det_500m.onnx',
+      'https://huggingface.co/deepghs/insightface/resolve/main/buffalo_s/det_500m.onnx',
+    ],
     description: 'Face detection (SCRFD-500M)',
   },
   {
-    name: 'arcface_r100_v1.onnx',
-    // ArcFace recognition model
-    url: 'https://github.com/deepinsight/insightface/releases/download/v0.7/arcface_r100_v1.onnx',
-    description: 'Face recognition (ArcFace R100)',
+    name: 'w600k_mbf.onnx',
+    urls: [
+      'https://huggingface.co/WePrompt/buffalo_sc/resolve/main/w600k_mbf.onnx',
+      'https://huggingface.co/deepghs/insightface/resolve/main/buffalo_s/w600k_mbf.onnx',
+    ],
+    description: 'Face recognition (MobileFaceNet WebFace600K)',
   },
 ];
 
-function downloadFile(url, destPath, description) {
-  return new Promise((resolve, reject) => {
-    if (fs.existsSync(destPath)) {
-      const size = fs.statSync(destPath).size;
-      if (size > 100000) { // > 100KB means likely valid
-        console.log(`  ✅ ${description} — already downloaded (${(size / 1024 / 1024).toFixed(1)} MB)`);
-        return resolve();
-      }
+async function downloadFromUrl(url, destPath) {
+  const tmpPath = `${destPath}.${process.pid}.tmp`;
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: { 'User-Agent': 'GalleryServer/2.0' },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    }
+    if (!res.body) {
+      throw new Error('Empty response body');
     }
 
-    console.log(`  ⬇️  Downloading ${description}...`);
-    const file = fs.createWriteStream(destPath);
-    let totalBytes = 0;
+    const fileStream = fs.createWriteStream(tmpPath);
+    await finished(Readable.fromWeb(res.body).pipe(fileStream));
 
-    function doRequest(requestUrl) {
-      const protocol = requestUrl.startsWith('https') ? https : http;
-      protocol.get(requestUrl, { headers: { 'User-Agent': 'GalleryServer/2.0' } }, (res) => {
-        // Handle redirects
-        if (res.statusCode === 301 || res.statusCode === 302) {
-          return doRequest(res.headers.location);
-        }
-
-        if (res.statusCode !== 200) {
-          reject(new Error(`HTTP ${res.statusCode} for ${requestUrl}`));
-          return;
-        }
-
-        const contentLength = parseInt(res.headers['content-length'] || '0');
-
-        res.on('data', (chunk) => {
-          totalBytes += chunk.length;
-          if (contentLength > 0) {
-            const pct = Math.round((totalBytes / contentLength) * 100);
-            process.stdout.write(`\r     ${(totalBytes / 1024 / 1024).toFixed(1)} MB / ${(contentLength / 1024 / 1024).toFixed(1)} MB (${pct}%)`);
-          }
-        });
-
-        res.pipe(file);
-
-        file.on('finish', () => {
-          file.close();
-          console.log(`\n  ✅ ${description} — ${(totalBytes / 1024 / 1024).toFixed(1)} MB`);
-          resolve();
-        });
-      }).on('error', (err) => {
-        fs.unlink(destPath, () => {});
-        reject(err);
-      });
+    const stat = fs.statSync(tmpPath);
+    if (stat.size < MIN_MODEL_BYTES) {
+      throw new Error(`Downloaded file too small (${stat.size} bytes)`);
     }
 
-    doRequest(url);
-  });
+    fs.renameSync(tmpPath, destPath);
+    return stat.size;
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch (_) {}
+    throw err;
+  }
 }
 
-async function main() {
-  console.log('\n🤖 Gallery Server — Model Download\n');
-
-  fs.mkdirSync(MODELS_DIR, { recursive: true });
-
-  for (const model of MODELS) {
-    const destPath = path.join(MODELS_DIR, model.name);
-    try {
-      await downloadFile(model.url, destPath, model.description);
-    } catch (err) {
-      console.error(`  ❌ Failed to download ${model.description}: ${err.message}`);
-      console.error(`     You can manually download from: ${model.url}`);
-      console.error(`     And place it at: ${destPath}\n`);
+async function ensureModel(model) {
+  const destPath = path.join(MODELS_DIR, model.name);
+  if (fs.existsSync(destPath)) {
+    const size = fs.statSync(destPath).size;
+    if (size >= MIN_MODEL_BYTES) {
+      console.log(`  ✅ ${model.description} — already present (${(size / 1024 / 1024).toFixed(1)} MB)`);
+      return true;
     }
+    try { fs.unlinkSync(destPath); } catch (_) {}
   }
 
-  console.log('\n✅ Model download complete!\n');
+  console.log(`  ⬇️  Downloading ${model.description}...`);
+  let lastErr = null;
+  for (const url of model.urls) {
+    try {
+      const size = await downloadFromUrl(url, destPath);
+      console.log(`  ✅ ${model.description} — ${(size / 1024 / 1024).toFixed(1)} MB`);
+      return true;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`     ⚠ Mirror failed (${url}): ${err.message}`);
+    }
+  }
+  throw lastErr || new Error(`Failed to download ${model.name}`);
 }
 
-main().catch(console.error);
+async function downloadModels() {
+  console.log('\n🤖 Gallery Server — Model Download\n');
+  fs.mkdirSync(MODELS_DIR, { recursive: true });
+
+  let allOk = true;
+  for (const model of MODELS) {
+    try {
+      await ensureModel(model);
+    } catch (err) {
+      allOk = false;
+      console.error(`  ❌ Failed to download ${model.description}: ${err.message}`);
+    }
+  }
+  console.log(allOk ? '\n✅ Models ready!\n' : '\n⚠ Some models failed to download.\n');
+  return allOk;
+}
+
+if (require.main === module) {
+  downloadModels()
+    .then(ok => process.exit(ok ? 0 : 1))
+    .catch(err => {
+      console.error(err);
+      process.exit(1);
+    });
+}
+
+module.exports = { downloadModels, MODELS_DIR, MODELS };
