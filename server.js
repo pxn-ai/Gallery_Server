@@ -41,40 +41,54 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-// Start server
-app.listen(PORT, HOST, async () => {
-  const hostname = require('os').hostname();
-  const localUrl = `http://${hostname}.local:${PORT}`;
+// Start server with automatic free-port fallback on EADDRINUSE
+function startServer(port, attemptsLeft = 10) {
+  const srv = app.listen(port, HOST, async () => {
+    const hostname = require('os').hostname();
+    const localUrl = `http://${hostname}.local:${port}`;
 
-  console.log(`
+    console.log(`
   ╔══════════════════════════════════════════════════════╗
   ║           🖼️  Gallery Server v2 Running               ║
   ╠══════════════════════════════════════════════════════╣
   ║                                                      ║
-  ║  Local:   http://localhost:${PORT}                     ║
+  ║  Local:   http://localhost:${port}                     ║
   ║  Network: ${localUrl.padEnd(40)}║
-  ║  IP:      http://${getLocalIP()}:${PORT}                  ║
+  ║  IP:      http://${getLocalIP()}:${port}                  ║
   ║                                                      ║
   ║  Open the Network URL on your phone to browse! 📱    ║
   ╚══════════════════════════════════════════════════════╝
   `);
 
-  // Ensure all 5 independent background AI daemons are active
-  console.log('🧠 Ensuring background AI daemons (face, location, caption, duplicate, clutter) are active...');
-  aiIndexer.ensureAllDaemonsRunning();
+    // Ensure all 5 independent background AI daemons are active
+    console.log('🧠 Ensuring background AI daemons (face, location, caption, duplicate, clutter) are active...');
+    aiIndexer.ensureAllDaemonsRunning();
 
-  // Start 30-day Recycle Bin auto-purge scheduler
-  startTrashAutoPurgeScheduler();
+    // Start 30-day Recycle Bin auto-purge scheduler
+    startTrashAutoPurgeScheduler();
 
-  // Start gentle idle thumbnail pre-warmer
-  startThumbPrewarmer();
+    // Start gentle idle thumbnail pre-warmer
+    startThumbPrewarmer();
 
-  // Run initial scan non-blocking in background
-  console.log('🔍 Starting initial media scan...\n');
-  scanMedia().catch(err => {
-    console.error('Initial scan failed:', err.message);
+    // Run initial scan non-blocking in background
+    console.log('🔍 Starting initial media scan...\n');
+    scanMedia().catch(err => {
+      console.error('Initial scan failed:', err.message);
+    });
   });
-});
+
+  srv.once('error', (err) => {
+    if (err.code === 'EADDRINUSE' && attemptsLeft > 0) {
+      console.warn(`⚠️  Port ${port} is already in use — trying free port ${port + 1}...`);
+      startServer(port + 1, attemptsLeft - 1);
+    } else {
+      console.error(`❌ Server failed to bind port ${port}: ${err.message}`);
+      process.exit(1);
+    }
+  });
+}
+
+startServer(PORT);
 
 /**
  * Get local network IP address

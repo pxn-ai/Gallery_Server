@@ -47,7 +47,7 @@ const UPLOAD_DIR_NAME = RAW_UPLOAD_DIR && !RAW_UPLOAD_DIR.includes('..') ? RAW_U
 
 module.exports = {
   ROOT_DIR,
-  PORT: parseInt(process.env.PORT, 10) || 3001,
+  PORT: parseInt(process.env.PORT, 10) || 3050,
   MEDIA_PATH,
   TRASH_DIR: path.join(MEDIA_PATH, '.gallery_trash'),
   TRASH_RETENTION_DAYS,

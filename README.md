@@ -95,9 +95,9 @@ npm run install-service
 npm start
 ```
 
-The server listens on port **3001** by default:
-- Local: `http://localhost:3001`
-- Network: `http://<your-device-ip>:3001`
+The server listens on port **3050** by default:
+- Local: `http://localhost:3050`
+- Network: `http://<your-device-ip>:3050`
 
 ### NPM Scripts
 
@@ -137,7 +137,7 @@ Set environment variables or create a `.env` file in the project root (see [.env
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `MEDIA_PATH` | `/media/pasan/PHOTOS/` | Absolute path to your photo & video library |
-| `PORT` | `3001` | HTTP server port |
+| `PORT` | `3050` | HTTP server port (falls back automatically to next free port on `EADDRINUSE`) |
 | `GOOGLE_MAPS_API_KEY` | *(empty)* | Optional Google Maps JavaScript API key; uses keyless Google tile layers with Leaflet if omitted |
 | `CAPTION_MODEL` | `fastvlm` | AI captioning engine key: `fastvlm` (default) \| `florence2-base` \| `florence2-large` |
 | `TRASH_RETENTION_DAYS` | `30` | Default retention window (days) before trashed items in `.gallery_trash` are permanently purged |
