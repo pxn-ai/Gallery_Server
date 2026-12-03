@@ -29,8 +29,10 @@ let shouldStop = false;
 let pendingFacesSinceCluster = 0;
 let startedAt = new Date().toISOString();
 let errorCount = 0;
+let lastError = null;
 let currentFile = null;
 let processedInSession = 0;
+let avgMsPerItem = 0;
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -43,7 +45,7 @@ function isPidDaemonAlive(pid) {
     const cmdlinePath = `/proc/${pid}/cmdline`;
     if (fs.existsSync(cmdlinePath)) {
       const cmd = fs.readFileSync(cmdlinePath, 'utf8').replace(/\0/g, ' ');
-      return cmd.includes('daemon.js');
+      return cmd.includes('src/ai/daemon.js') || cmd.endsWith('daemon.js');
     }
     return true;
   } catch (err) {
@@ -72,14 +74,23 @@ function releasePidLock() {
   } catch (_) {}
 }
 
-function updateState(running) {
+function updateState(running, statusOverride = null) {
   try {
-    db.updateAiWorkerState({
-      pid: process.pid,
+    const processed = db.getAiScanCount();
+    const total = db.getAiTotalPhotos();
+    const status = statusOverride || (!running ? 'stopped' : currentFile ? 'running' : 'idle');
+    db.upsertWorkerState('face', {
+      status,
       running,
+      pid: process.pid,
       currentFile,
       startedAt,
+      processed,
+      total,
       errors: errorCount,
+      lastError,
+      activeModel: 'SCRFD-500M + MobileFaceNet',
+      avgMsPerItem: Math.round(avgMsPerItem),
       mode: 'daemon',
     });
   } catch (_) {}
@@ -165,6 +176,7 @@ async function processPhoto(media) {
     }
     console.warn(`   ⚠ Face detection failed for ${media.file_name}: ${err.message}`);
     errorCount++;
+    lastError = err.message;
     db.markAiScanned(media.id, 0);
     return 0;
   }
@@ -233,11 +245,14 @@ async function main() {
 
       for (const photo of unscanned) {
         if (shouldStop) break;
+        const t0 = Date.now();
         await processPhoto(photo);
+        const elapsed = Date.now() - t0;
+        avgMsPerItem = avgMsPerItem ? (avgMsPerItem * 0.8 + elapsed * 0.2) : elapsed;
         processedInSession++;
 
         if (processedInSession % 3 === 0) {
-          updateState(true);
+          updateState(true, 'running');
         }
         if (processedInSession % 20 === 0) {
           const scanned = db.getAiScanCount();
@@ -253,26 +268,33 @@ async function main() {
           (pendingFacesSinceCluster >= 10 && db.getPeopleCount() === 0)
         ) {
           try {
+            updateState(true, 'running');
             clusterAllFaces();
             pendingFacesSinceCluster = 0;
+            updateState(true, 'running');
           } catch (err) {
             console.warn(`   ⚠ Clustering failed: ${err.message}`);
           }
         }
       }
 
-      updateState(true);
+      updateState(true, 'running');
       await sleep(YIELD_DELAY_MS);
     } catch (err) {
       console.error(`   ⚠ Face indexer daemon loop error: ${err.message}`);
       errorCount++;
-      updateState(true);
+      lastError = err.message;
+      updateState(true, 'error');
       await sleep(5000);
     }
   }
 
   if (pendingFacesSinceCluster > 0) {
-    try { clusterAllFaces(); } catch (_) {}
+    try {
+      updateState(true, 'running');
+      clusterAllFaces();
+      updateState(true, 'running');
+    } catch (_) {}
   }
 
   currentFile = null;

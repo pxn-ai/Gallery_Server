@@ -161,7 +161,8 @@ function clusterAllFaces() {
       }
       let hasNamed = false;
       for (const pid of counts.keys()) {
-        if (existingPeople.get(pid)?.name) {
+        const ep = existingPeople.get(pid);
+        if (ep && (ep.name || ep.relation || ep.category)) {
           hasNamed = true;
           break;
         }
@@ -195,7 +196,7 @@ function clusterAllFaces() {
         if (usedPersonIds.has(pid)) continue;
         const person = existingPeople.get(pid);
         if (!person) continue;
-        const isNamed = !!(person.name && person.name.trim());
+        const isNamed = !!((person.name && person.name.trim()) || person.relation || person.category);
         if (
           matchedPersonId === null ||
           (isNamed && !matchedNamed) ||

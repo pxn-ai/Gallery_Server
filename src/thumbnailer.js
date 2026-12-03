@@ -56,27 +56,41 @@ loadCacheDirectory(THUMB_DIR, cachedThumbs);
 loadCacheDirectory(PREVIEW_DIR, cachedPreviews);
 loadCacheDirectory(FACE_DIR, cachedFaces);
 
-function getCacheFilename(filePath) {
-  return crypto.createHash('md5').update(filePath).digest('hex') + '.jpg';
+function normalizeRotation(rot) {
+  const r = ((parseInt(rot, 10) || 0) % 360 + 360) % 360;
+  return r === 90 || r === 180 || r === 270 ? r : 0;
+}
+
+function getCacheFilename(filePath, rotationOverride = 0) {
+  const rot = normalizeRotation(rotationOverride);
+  const key = rot ? `${filePath}:rot${rot}` : filePath;
+  return crypto.createHash('md5').update(key).digest('hex') + '.jpg';
 }
 
 function getUniqueTmpPath(outputPath) {
   return `${outputPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}.tmp.jpg`;
 }
 
-async function generatePhotoThumb(filePath, outputPath) {
+async function generatePhotoThumb(filePath, outputPath, rotationOverride = 0) {
   const tmpPath = getUniqueTmpPath(outputPath);
+  const extraRot = normalizeRotation(rotationOverride);
   let tmpDecoded = null;
   try {
     if (isHeic(filePath)) {
       tmpDecoded = await decodeHeicThumbnailToFile(filePath, `${tmpPath}.src`, 512);
-      await sharp(tmpDecoded, { failOn: 'none', sequentialRead: true })
+      let pipeline = sharp(tmpDecoded, { failOn: 'none', sequentialRead: true });
+      if (extraRot) pipeline = pipeline.rotate(extraRot);
+      await pipeline
         .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover', position: 'centre' })
         .jpeg({ quality: JPEG_QUALITY })
         .toFile(tmpPath);
     } else {
-      await sharp(filePath, { failOn: 'none', sequentialRead: true })
-        .rotate()
+      let pipeline = sharp(filePath, { failOn: 'none', sequentialRead: true }).rotate();
+      if (extraRot) {
+        const preRotated = await pipeline.toBuffer();
+        pipeline = sharp(preRotated, { failOn: 'none' }).rotate(extraRot);
+      }
+      await pipeline
         .resize(THUMB_SIZE, THUMB_SIZE, {
           fit: 'cover',
           position: 'centre',
@@ -96,20 +110,27 @@ async function generatePhotoThumb(filePath, outputPath) {
   }
 }
 
-async function generatePhotoPreview(filePath, outputPath) {
+async function generatePhotoPreview(filePath, outputPath, rotationOverride = 0) {
   const tmpPath = getUniqueTmpPath(outputPath);
+  const extraRot = normalizeRotation(rotationOverride);
   let tmpDecoded = null;
   try {
     if (isHeic(filePath)) {
       tmpDecoded = `${tmpPath}.src.jpg`;
       await decodeHeicToJpeg(filePath, tmpDecoded, 88);
-      await sharp(tmpDecoded, { failOn: 'none', sequentialRead: true })
+      let pipeline = sharp(tmpDecoded, { failOn: 'none', sequentialRead: true });
+      if (extraRot) pipeline = pipeline.rotate(extraRot);
+      await pipeline
         .resize(PREVIEW_SIZE, PREVIEW_SIZE, { fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 82 })
         .toFile(tmpPath);
     } else {
-      await sharp(filePath, { failOn: 'none', sequentialRead: true })
-        .rotate()
+      let pipeline = sharp(filePath, { failOn: 'none', sequentialRead: true }).rotate();
+      if (extraRot) {
+        const preRotated = await pipeline.toBuffer();
+        pipeline = sharp(preRotated, { failOn: 'none' }).rotate(extraRot);
+      }
+      await pipeline
         .resize(PREVIEW_SIZE, PREVIEW_SIZE, { fit: 'inside', withoutEnlargement: true })
         .jpeg({ quality: 82 })
         .toFile(tmpPath);
@@ -125,16 +146,23 @@ async function generatePhotoPreview(filePath, outputPath) {
   }
 }
 
-async function convertToJpeg(filePath, outputPath) {
+async function convertToJpeg(filePath, outputPath, rotationOverride = 0) {
   const tmpPath = getUniqueTmpPath(outputPath);
+  const extraRot = normalizeRotation(rotationOverride);
   try {
     if (isHeic(filePath)) {
       await decodeHeicToJpeg(filePath, tmpPath, 92);
+      if (extraRot) {
+        const rotatedBuf = await sharp(tmpPath, { failOn: 'none' }).rotate(extraRot).jpeg({ quality: 92 }).toBuffer();
+        fs.writeFileSync(tmpPath, rotatedBuf);
+      }
     } else {
-      await sharp(filePath, { failOn: 'none' })
-        .rotate()
-        .jpeg({ quality: 92 })
-        .toFile(tmpPath);
+      let pipeline = sharp(filePath, { failOn: 'none' }).rotate();
+      if (extraRot) {
+        const preRotated = await pipeline.toBuffer();
+        pipeline = sharp(preRotated, { failOn: 'none' }).rotate(extraRot);
+      }
+      await pipeline.jpeg({ quality: 92 }).toFile(tmpPath);
     }
     fs.renameSync(tmpPath, outputPath);
   } catch (err) {
@@ -176,8 +204,16 @@ function runFfmpegFrame(filePath, outputPath, seekSec, vfFilter, qScale) {
   });
 }
 
-async function generateVideoThumb(filePath, outputPath) {
-  const filter = `scale=${THUMB_SIZE}:${THUMB_SIZE}:force_original_aspect_ratio=increase,crop=${THUMB_SIZE}:${THUMB_SIZE}`;
+function videoRotationFilterPrefix(rotationOverride = 0) {
+  const rot = normalizeRotation(rotationOverride);
+  if (rot === 90) return 'transpose=1,';
+  if (rot === 180) return 'transpose=1,transpose=1,';
+  if (rot === 270) return 'transpose=2,';
+  return '';
+}
+
+async function generateVideoThumb(filePath, outputPath, rotationOverride = 0) {
+  const filter = `${videoRotationFilterPrefix(rotationOverride)}scale=${THUMB_SIZE}:${THUMB_SIZE}:force_original_aspect_ratio=increase,crop=${THUMB_SIZE}:${THUMB_SIZE}`;
   try {
     await runFfmpegFrame(filePath, outputPath, 0.5, filter, 5);
   } catch (_) {
@@ -185,8 +221,8 @@ async function generateVideoThumb(filePath, outputPath) {
   }
 }
 
-async function generateVideoPreview(filePath, outputPath) {
-  const filter = `scale=${PREVIEW_SIZE}:-2:force_original_aspect_ratio=decrease`;
+async function generateVideoPreview(filePath, outputPath, rotationOverride = 0) {
+  const filter = `${videoRotationFilterPrefix(rotationOverride)}scale=${PREVIEW_SIZE}:-2:force_original_aspect_ratio=decrease`;
   try {
     await runFfmpegFrame(filePath, outputPath, 0.5, filter, 4);
   } catch (_) {
@@ -229,11 +265,12 @@ function pumpQueue() {
     (async () => {
       let resultPath = null;
       try {
+        const rot = normalizeRotation(job.mediaItem.rotation_override);
         if (!cachedThumbs.has(job.cacheFile) && !fs.existsSync(job.thumbPath)) {
           if (job.mediaItem.media_type === 'photo') {
-            await generatePhotoThumb(job.mediaItem.file_path, job.thumbPath);
+            await generatePhotoThumb(job.mediaItem.file_path, job.thumbPath, rot);
           } else {
-            await generateVideoThumb(job.mediaItem.file_path, job.thumbPath);
+            await generateVideoThumb(job.mediaItem.file_path, job.thumbPath, rot);
           }
           cachedThumbs.add(job.cacheFile);
           try { db.updateThumbPath(job.mediaItem.id, job.thumbPath); } catch (_) {}
@@ -262,7 +299,8 @@ function pumpQueue() {
  * Get or generate thumbnail for a media item with viewport priority & cancellation.
  */
 function getThumbnail(mediaItem, { priority = 'normal', signal = null } = {}) {
-  const cacheFile = getCacheFilename(mediaItem.file_path);
+  const rot = normalizeRotation(mediaItem.rotation_override);
+  const cacheFile = getCacheFilename(mediaItem.file_path, rot);
   const thumbPath = path.join(THUMB_DIR, cacheFile);
 
   if (cachedThumbs.has(cacheFile)) {
@@ -281,7 +319,7 @@ function getThumbnail(mediaItem, { priority = 'normal', signal = null } = {}) {
     return Promise.resolve(null);
   }
 
-  const key = `thumb:${mediaItem.id}`;
+  const key = `thumb:${mediaItem.id}:r${rot}`;
   let job = inFlightThumbs.get(key);
 
   if (!job) {
@@ -334,7 +372,8 @@ function getThumbnail(mediaItem, { priority = 'normal', signal = null } = {}) {
 const inFlightPreviews = new Map();
 
 async function getPreview(mediaItem) {
-  const cacheFile = getCacheFilename(mediaItem.file_path);
+  const rot = normalizeRotation(mediaItem.rotation_override);
+  const cacheFile = getCacheFilename(mediaItem.file_path, rot);
   const previewPath = path.join(PREVIEW_DIR, cacheFile);
 
   if (cachedPreviews.has(cacheFile)) return previewPath;
@@ -343,15 +382,15 @@ async function getPreview(mediaItem) {
     return previewPath;
   }
 
-  const key = `preview:${mediaItem.id}`;
+  const key = `preview:${mediaItem.id}:r${rot}`;
   if (inFlightPreviews.has(key)) return inFlightPreviews.get(key);
 
   const promise = (async () => {
     try {
       if (mediaItem.media_type === 'photo') {
-        await generatePhotoPreview(mediaItem.file_path, previewPath);
+        await generatePhotoPreview(mediaItem.file_path, previewPath, rot);
       } else {
-        await generateVideoPreview(mediaItem.file_path, previewPath);
+        await generateVideoPreview(mediaItem.file_path, previewPath, rot);
       }
       cachedPreviews.add(cacheFile);
       try { db.updatePreviewPath(mediaItem.id, previewPath); } catch (_) {}
@@ -370,17 +409,18 @@ async function getPreview(mediaItem) {
 
 async function getFullImage(mediaItem) {
   const ext = path.extname(mediaItem.file_path).toLowerCase();
-  if (!NEEDS_CONVERSION.has(ext)) {
+  const rot = normalizeRotation(mediaItem.rotation_override);
+  if (!NEEDS_CONVERSION.has(ext) && rot === 0) {
     return mediaItem.file_path;
   }
 
-  const cacheFile = getCacheFilename(mediaItem.file_path);
+  const cacheFile = getCacheFilename(mediaItem.file_path, rot);
   const fullPath = path.join(FULL_DIR, cacheFile);
 
   if (fs.existsSync(fullPath)) return fullPath;
 
   try {
-    await convertToJpeg(mediaItem.file_path, fullPath);
+    await convertToJpeg(mediaItem.file_path, fullPath, rot);
     return fullPath;
   } catch (err) {
     console.error(`Failed to convert ${mediaItem.file_name}: ${err.message}`);
@@ -509,7 +549,7 @@ function startThumbPrewarmer() {
             await sleep(800);
             break;
           }
-          const cacheFile = getCacheFilename(item.file_path);
+          const cacheFile = getCacheFilename(item.file_path, item.rotation_override || 0);
           if (cachedThumbs.has(cacheFile)) continue;
           if (!fs.existsSync(item.file_path)) continue;
 
@@ -527,12 +567,113 @@ function startThumbPrewarmer() {
   })();
 }
 
+function migrateCacheForMovedFile(oldPath, newPath) {
+  if (!oldPath || !newPath || oldPath === newPath) return;
+  for (const rot of [0, 90, 180, 270]) {
+    const oldName = getCacheFilename(oldPath, rot);
+    const newName = getCacheFilename(newPath, rot);
+    for (const [dir, memSet] of [
+      [THUMB_DIR, cachedThumbs],
+      [PREVIEW_DIR, cachedPreviews],
+      [FULL_DIR, null],
+    ]) {
+      const src = path.join(dir, oldName);
+      const dst = path.join(dir, newName);
+      if (fs.existsSync(src)) {
+        try {
+          if (!fs.existsSync(dst)) fs.renameSync(src, dst);
+          else fs.unlinkSync(src);
+          if (memSet) {
+            memSet.delete(oldName);
+            memSet.add(newName);
+          }
+        } catch (_) {}
+      }
+    }
+  }
+}
+
+async function getLiveVideoPreview(mediaItem) {
+  const filePath = mediaItem?.file_path;
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  const rot = mediaItem.rotation_override || 0;
+  if (path.extname(filePath).toLowerCase() === '.mp4' && !rot) {
+    return filePath;
+  }
+
+  const cacheName = `live_${getCacheFilename(filePath, rot).replace(/\.jpg$/i, '.mp4')}`;
+  const cachePath = path.join(PREVIEW_DIR, cacheName);
+  if (fs.existsSync(cachePath)) return cachePath;
+
+  const tmpPath = path.join(PREVIEW_DIR, `.${cacheName}.${process.pid}.tmp.mp4`);
+  try {
+    const vfParts = ["scale='min(1280,iw)':-2"];
+    if (rot === 90) vfParts.push('transpose=1');
+    else if (rot === 180) vfParts.push('transpose=2,transpose=2');
+    else if (rot === 270) vfParts.push('transpose=2');
+
+    await new Promise((resolve, reject) => {
+      execFile(
+        'ffmpeg',
+        [
+          '-y',
+          '-i', filePath,
+          '-vf', vfParts.join(','),
+          '-c:v', 'libx264',
+          '-preset', 'ultrafast',
+          '-crf', '24',
+          '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac',
+          '-b:a', '96k',
+          '-movflags', '+faststart',
+          tmpPath,
+        ],
+        { timeout: 15000 },
+        (err) => (err ? reject(err) : resolve())
+      );
+    });
+    fs.renameSync(tmpPath, cachePath);
+    return cachePath;
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    return filePath;
+  }
+}
+
+function purgeMediaCaches(filePath, faceIds = []) {
+  if (filePath) {
+    for (const rot of [0, 90, 180, 270]) {
+      const name = getCacheFilename(filePath, rot);
+      for (const [dir, memSet] of [
+        [THUMB_DIR, cachedThumbs],
+        [PREVIEW_DIR, cachedPreviews],
+        [FULL_DIR, null],
+      ]) {
+        const p = path.join(dir, name);
+        try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch (_) {}
+        if (memSet) memSet.delete(name);
+      }
+      const liveMp4 = path.join(PREVIEW_DIR, `live_${name.replace(/\.jpg$/i, '.mp4')}`);
+      try { if (fs.existsSync(liveMp4)) fs.unlinkSync(liveMp4); } catch (_) {}
+    }
+  }
+  for (const faceId of faceIds) {
+    const fName = `face_${faceId}.jpg`;
+    const fPath = path.join(FACE_DIR, fName);
+    try { if (fs.existsSync(fPath)) fs.unlinkSync(fPath); } catch (_) {}
+    cachedFaces.delete(fName);
+  }
+}
+
 module.exports = {
   getThumbnail,
   getPreview,
   getFullImage,
   getFaceCrop,
+  getLiveVideoPreview,
   startThumbPrewarmer,
+  migrateCacheForMovedFile,
+  purgeMediaCaches,
   THUMB_DIR,
   PREVIEW_DIR,
   FULL_DIR,

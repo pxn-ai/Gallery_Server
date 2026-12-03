@@ -1,6 +1,6 @@
 import { state, settings } from './state.js';
 import * as api from './api.js';
-import { appendGalleryItems, fmtNum } from './grid.js';
+import { appendGalleryItems, fmtNum, showToast, syncMediaFieldsInMemory } from './grid.js';
 import { openLightbox } from './lightbox.js';
 
 const $ = (id) => document.getElementById(id);
@@ -10,6 +10,7 @@ const els = {
   count: $('places-count'),
   empty: $('places-empty'),
   resetSubsetBtn: $('places-reset-subset-btn'),
+  sourceFilter: $('places-source-filter'),
   layerSwitcher: $('map-layer-switcher'),
   fitBtn: $('places-fit-btn'),
   browseViewBtn: $('places-browse-view-btn'),
@@ -22,12 +23,24 @@ const els = {
   drawerGrid: $('places-drawer-grid'),
   drawerMore: $('places-drawer-more'),
   drawerMoreBtn: $('places-drawer-more-btn'),
+  editBanner: $('places-edit-banner'),
+  editTitle: $('places-edit-title'),
+  editCoords: $('places-edit-coords'),
+  editLabelInput: $('places-edit-label-input'),
+  editSaveBtn: $('places-edit-save-btn'),
+  editRemoveBtn: $('places-edit-remove-btn'),
+  editCancelBtn: $('places-edit-cancel-btn'),
 };
 
 let placesLoadPromise = null;
+let editMarker = null;
+let editCoordsState = null;
 
 function activePoints() {
-  return state.places.overridePoints || state.places.allPoints;
+  const base = state.places.overridePoints || state.places.allPoints;
+  if (state.places.sourceFilter === 'verified') return base.filter((p) => !p.isPredicted);
+  if (state.places.sourceFilter === 'predicted') return base.filter((p) => Boolean(p.isPredicted));
+  return base;
 }
 
 export function setMapLayer(layer) {
@@ -111,6 +124,9 @@ function renderMapClusters() {
         key: cellKey,
         repId: p.id,
         ids: [p.id],
+        predictedCount: p.isPredicted ? 1 : 0,
+        verifiedCount: p.isPredicted ? 0 : 1,
+        placeName: p.placeName || null,
         sumLat: p.lat,
         sumLng: p.lng,
         minLat: p.lat,
@@ -121,6 +137,9 @@ function renderMapClusters() {
       buckets.set(cellKey, bucket);
     } else {
       bucket.ids.push(p.id);
+      if (p.isPredicted) bucket.predictedCount++;
+      else bucket.verifiedCount++;
+      if (!bucket.placeName && p.placeName) bucket.placeName = p.placeName;
       bucket.sumLat += p.lat;
       bucket.sumLng += p.lng;
       if (p.lat < bucket.minLat) bucket.minLat = p.lat;
@@ -130,7 +149,13 @@ function renderMapClusters() {
     }
   }
 
-  const label = state.places.overridePoints ? 'selected geotagged' : 'geotagged';
+  const label = state.places.overridePoints
+    ? 'selected located'
+    : state.places.sourceFilter === 'predicted'
+    ? 'AI suggested'
+    : state.places.sourceFilter === 'verified'
+    ? 'verified GPS'
+    : 'located';
   els.count.textContent = `${fmtNum(pts.length)} ${label} · ${fmtNum(inViewCount)} in view`;
 
   state.places.markerLayer.clearLayers();
@@ -139,13 +164,15 @@ function renderMapClusters() {
     const lat = bucket.sumLat / count;
     const lng = bucket.sumLng / count;
     const isActive = state.places.activeClusterKey === bucket.key;
+    const allPredicted = bucket.predictedCount > 0 && bucket.verifiedCount === 0;
+    const hasPredicted = bucket.predictedCount > 0;
 
     const html = `
-      <div class="map-photo-pin${isActive ? ' active' : ''}">
+      <div class="map-photo-pin${isActive ? ' active' : ''}${allPredicted ? ' is-predicted' : ''}">
         <div class="map-photo-pin-card">
           <img src="/api/thumb/${bucket.repId}?p=high" alt="" decoding="async" onload="this.classList.add('loaded')">
         </div>
-        ${count > 1 ? `<span class="map-photo-pin-badge">${fmtNum(count)}</span>` : ''}
+        ${count > 1 ? `<span class="map-photo-pin-badge">${allPredicted ? '✦ ' : ''}${fmtNum(count)}</span>` : allPredicted ? `<span class="map-photo-pin-badge map-pin-ai-tag" title="AI Suggested Location">✦</span>` : ''}
         <div class="map-photo-pin-tip"></div>
       </div>
     `;
@@ -162,13 +189,18 @@ function renderMapClusters() {
       zIndexOffset: count > 1 ? Math.min(count, 500) : 0,
     });
     marker.on('click', () => {
+      if (state.places.editingItem) return; // Keep map clicks clean during pin edit
       state.places.activeClusterKey = bucket.key;
       renderMapClusters();
+      const baseTitle = bucket.placeName
+        ? (count === 1 ? bucket.placeName : `${count} Photos · ${bucket.placeName}`)
+        : (count === 1 ? (allPredicted ? 'AI Suggested Location' : 'Photo Location') : `${count} Photos Nearby`);
       openPlacesDrawer({
-        title: count === 1 ? 'Photo Location' : `${count} Photos Nearby`,
+        title: baseTitle,
         lat,
         lng,
         ids: bucket.ids,
+        predictedCount: bucket.predictedCount,
         bounds: {
           minLat: bucket.minLat,
           maxLat: bucket.maxLat,
@@ -368,9 +400,10 @@ async function initPlacesMap() {
   initLeafletGoogleMap();
 }
 
-export async function loadPlaces() {
-  if (state.places.loaded) {
+export async function loadPlaces(forceReload = false) {
+  if (state.places.loaded && !forceReload) {
     invalidatePlacesMap();
+    renderMapClusters();
     return;
   }
   if (placesLoadPromise) return placesLoadPromise;
@@ -381,7 +414,7 @@ export async function loadPlaces() {
       state.places.allPoints = data.points || [];
       state.places.loaded = true;
 
-      if (activePoints().length === 0) {
+      if (state.places.allPoints.length === 0) {
         els.mapWrap.classList.add('hidden');
         els.empty.classList.remove('hidden');
         return;
@@ -390,6 +423,7 @@ export async function loadPlaces() {
       els.empty.classList.add('hidden');
       els.mapWrap.classList.remove('hidden');
       await initPlacesMap();
+      if (forceReload) renderMapClusters();
     } catch (err) {
       console.error('Places:', err);
     } finally {
@@ -400,13 +434,19 @@ export async function loadPlaces() {
   return placesLoadPromise;
 }
 
-export async function openPlacesDrawer({ title, lat, lng, ids, bounds }) {
+export async function reloadPlaces() {
+  return loadPlaces(true);
+}
+
+export async function openPlacesDrawer({ title, lat, lng, ids, predictedCount = 0, bounds }) {
   state.places.drawerIds = ids;
   state.places.drawerOffset = 0;
   state.places.drawerItems = [];
 
   els.drawerTitle.textContent = title;
-  els.drawerSubtitle.textContent = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  const subParts = [`${lat.toFixed(4)}, ${lng.toFixed(4)}`];
+  if (predictedCount > 0) subParts.push(`${predictedCount} AI suggested`);
+  els.drawerSubtitle.textContent = subParts.join(' · ');
   els.drawerGmapsLink.href = `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
   els.drawerGrid.innerHTML = '';
   els.drawer.classList.remove('hidden');
@@ -520,13 +560,82 @@ export async function focusMapAt(lat, lng, mediaId) {
 
 export async function showSubsetOnMap(items) {
   const geo = items
-    .filter((i) => i.latitude && i.longitude)
-    .map((i) => ({ id: i.id, lat: i.latitude, lng: i.longitude, type: i.type, date: i.date }));
+    .filter((i) => (i.displayLat && i.displayLng) || (i.latitude && i.longitude))
+    .map((i) => ({
+      id: i.id,
+      lat: i.displayLat || i.latitude,
+      lng: i.displayLng || i.longitude,
+      type: i.type,
+      date: i.date,
+      isPredicted: Boolean(i.isLocationPredicted),
+      placeName: i.displayPlaceName || null,
+    }));
 
   await loadPlaces();
   state.places.overridePoints = geo;
   els.resetSubsetBtn.classList.remove('hidden');
   fitMapToAllPoints();
+  renderMapClusters();
+}
+
+export function stopPinEdit() {
+  state.places.editingItem = null;
+  editCoordsState = null;
+  els.editBanner?.classList.add('hidden');
+  if (editMarker && state.places.leafletMap) {
+    state.places.leafletMap.removeLayer(editMarker);
+  }
+  editMarker = null;
+  if (els.map) els.map.style.cursor = '';
+}
+
+export async function startPinEdit(mediaItem) {
+  if (!mediaItem) return;
+  await loadPlaces();
+  closePlacesDrawer();
+
+  const startLat = mediaItem.displayLat || mediaItem.predictedLocation?.lat || mediaItem.latitude || 7.2;
+  const startLng = mediaItem.displayLng || mediaItem.predictedLocation?.lng || mediaItem.longitude || 80.0;
+  const startPlace = mediaItem.displayPlaceName || mediaItem.predictedLocation?.placeName || '';
+
+  state.places.editingItem = mediaItem;
+  editCoordsState = { lat: startLat, lng: startLng };
+
+  if (els.editTitle) els.editTitle.textContent = `Edit Pin · ${mediaItem.name}`;
+  if (els.editCoords) els.editCoords.textContent = `${startLat.toFixed(5)}, ${startLng.toFixed(5)} · Click map or drag marker`;
+  if (els.editLabelInput) els.editLabelInput.value = startPlace;
+  if (els.editRemoveBtn) {
+    els.editRemoveBtn.classList.toggle('hidden', !mediaItem.predictedLocation && !mediaItem.isLocationPredicted);
+  }
+  els.editBanner?.classList.remove('hidden');
+
+  if (state.places.leafletMap && window.L) {
+    const map = state.places.leafletMap;
+    map.setView([startLat, startLng], Math.max(map.getZoom(), 14));
+    if (editMarker) map.removeLayer(editMarker);
+
+    const pinIcon = window.L.divIcon({
+      className: 'map-edit-pin',
+      html: '<div class="map-edit-pin-dot"></div>',
+      iconSize: [24, 24],
+      iconAnchor: [12, 12],
+    });
+    editMarker = window.L.marker([startLat, startLng], { draggable: true, icon: pinIcon, zIndexOffset: 2000 }).addTo(map);
+    editMarker.on('dragend', () => {
+      const ll = editMarker.getLatLng();
+      editCoordsState = { lat: ll.lat, lng: ll.lng };
+      if (els.editCoords) els.editCoords.textContent = `${ll.lat.toFixed(5)}, ${ll.lng.toFixed(5)} · Ready to save`;
+    });
+    if (els.map) els.map.style.cursor = 'crosshair';
+  }
+}
+
+export function setMapSourceFilter(source) {
+  const valid = ['all', 'verified', 'predicted'].includes(source) ? source : 'all';
+  state.places.sourceFilter = valid;
+  els.sourceFilter?.querySelectorAll('[data-source]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.source === valid);
+  });
   renderMapClusters();
 }
 
@@ -542,7 +651,77 @@ export function initPlacesView() {
     renderMapClusters();
   });
 
+  els.sourceFilter?.querySelectorAll('[data-source]').forEach((btn) => {
+    btn.addEventListener('click', () => setMapSourceFilter(btn.dataset.source));
+  });
+
   els.layerSwitcher?.querySelectorAll('.map-layer-btn').forEach((btn) => {
     btn.addEventListener('click', () => setMapLayer(btn.dataset.layer));
+  });
+
+  // Map click moves edit marker when editing pin
+  document.addEventListener('click', () => {});
+  const attachMapClickLater = () => {
+    const map = state.places.leafletMap;
+    if (map && !map._hasEditClickHook) {
+      map._hasEditClickHook = true;
+      map.on('click', (e) => {
+        if (!state.places.editingItem || !editMarker) return;
+        editCoordsState = { lat: e.latlng.lat, lng: e.latlng.lng };
+        editMarker.setLatLng([e.latlng.lat, e.latlng.lng]);
+        if (els.editCoords) {
+          els.editCoords.textContent = `${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)} · Ready to save`;
+        }
+      });
+    }
+  };
+  setInterval(attachMapClickLater, 1000);
+
+  els.editCancelBtn?.addEventListener('click', stopPinEdit);
+
+  els.editSaveBtn?.addEventListener('click', async () => {
+    const item = state.places.editingItem;
+    if (!item || !editCoordsState) return;
+    const placeName = els.editLabelInput?.value.trim() || null;
+    try {
+      const res = await api.updatePredictedLocation(item.id, {
+        lat: editCoordsState.lat,
+        lng: editCoordsState.lng,
+        placeName,
+      });
+      const saved = res.predictedLocation;
+      syncMediaFieldsInMemory(item.id, {
+        predictedLocation: saved,
+        displayLat: saved.lat,
+        displayLng: saved.lng,
+        displayPlaceName: saved.placeName,
+        isLocationPredicted: !(item.latitude && item.longitude),
+      });
+      stopPinEdit();
+      await reloadPlaces();
+      showToast('Location pin updated');
+    } catch (err) {
+      showToast(`Save failed: ${err.message}`);
+    }
+  });
+
+  els.editRemoveBtn?.addEventListener('click', async () => {
+    const item = state.places.editingItem;
+    if (!item) return;
+    try {
+      await api.deletePredictedLocation(item.id);
+      syncMediaFieldsInMemory(item.id, {
+        predictedLocation: null,
+        displayLat: item.latitude || null,
+        displayLng: item.longitude || null,
+        displayPlaceName: item.locationName || null,
+        isLocationPredicted: false,
+      });
+      stopPinEdit();
+      await reloadPlaces();
+      showToast('Location suggestion removed');
+    } catch (err) {
+      showToast(`Remove failed: ${err.message}`);
+    }
   });
 }

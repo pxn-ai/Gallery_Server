@@ -11,7 +11,9 @@ const { loadNormalizedImage } = require('./face-detector');
 
 const MODELS_DIR = path.join(__dirname, '..', '..', 'models');
 const MODEL_CANDIDATES = [
+  path.join(MODELS_DIR, 'face', 'w600k_mbf.onnx'),
   path.join(MODELS_DIR, 'w600k_mbf.onnx'),
+  path.join(MODELS_DIR, 'face', 'arcface_r100_v1.onnx'),
   path.join(MODELS_DIR, 'arcface_r100_v1.onnx'),
 ];
 

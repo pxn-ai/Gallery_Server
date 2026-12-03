@@ -1,80 +1,77 @@
 # Gallery Server
 
-A self-hosted, modern photo and video gallery designed for Raspberry Pi and Linux servers. Features a zero-build modular ES frontend inspired by Apple Photos and Immich, viewport-prioritized media loading, always-on background AI face recognition, an interactive collapsible timeline, favorites & custom albums, unified search, multi-select batch actions, an explorable Google Maps view, and a 5-tab customizable Settings panel.
+A self-hosted, modern photo and video gallery designed for Raspberry Pi and Linux servers. Features a zero-build modular ES frontend inspired by Apple Photos and Immich, viewport-prioritized media loading, five always-on independent background AI & library hygiene daemons (**Face Recognition**, **Location Prediction**, **Contextual AI Captions**, **Duplicate Detection**, and **Clutter & Document Organizer**), smart album recommendations, people relationships & categories, an interactive sticky timeline, explorable Google Maps with AI-suggested pins, Live Photo pairing & inline H.264 playback, a 30-day recoverable Recycle Bin, PIN-protected Hidden Vault, direct web/PWA upload with SHA-256 deduplication, date/time & rotation editor, passcode-protected share links with QR codes, and a live Stats dashboard.
 
 ---
 
 ## Features
 
-### Modern Design System & Navigation
-- **Zero-Build Modular Frontend:** Pure HTML, CSS custom properties, and ES modules (`public/js/`) — lightweight with no bundler overhead on Raspberry Pi.
+### Modern Design System, Installable PWA & Navigation
+- **Zero-Build Modular Frontend:** Vanilla HTML, CSS custom properties, and ES modules (`public/js/`) — lightweight with no bundler overhead on Raspberry Pi.
 - **Responsive Chrome:**
-  - **Desktop:** Collapsible frosted-glass left sidebar (`Photos`, `Timeline`, `People`, `Places`, `Favorites`, `Albums`, `Settings`) with live counts, a compact AI Face Indexer progress card, and library storage stats.
-  - **Mobile:** Edge-to-edge floating glassmorphic 6-tab bottom bar with safe-area padding plus a minimal auto-hiding top header on scroll.
-- **Themes & Appearance:** Switch between `System`, `Slate Dark`, `AMOLED` pure black, and `Light` themes with 5 accent presets (`Violet`, `Blue`, `Emerald`, `Amber`, `Rose`), toggleable frosted glass blur, reduce-motion mode, shimmer skeleton placeholders, and crisp fade-in decode transitions.
+  - **Desktop:** Collapsible frosted-glass left sidebar with main navigation (`Photos`, `Timeline`, `People`, `Places`, `Favorites`, `Albums`), a **Cleanup & Tools** section (`Duplicates`, `Clutter & Docs`, `Hidden`, `Trash`) with live badges, `Stats`, `Settings`, header `Upload` button, AI status summary (`AI Daemons (X/5)`), and storage footprint.
+  - **Mobile:** Edge-to-edge 5-item bottom tab bar (`Photos`, `Timeline`, `People`, `Places`, `More`) opening a glassmorphic **More** bottom sheet (`Albums`, `Favorites`, `Duplicates`, `Clutter`, `Hidden`, `Trash`, `Stats`, `Upload`, `Settings`), paired with an auto-hiding top header.
+- **Installable PWA:** Includes `/manifest.json`, dynamic PNG icons (`/api/pwa-icon/192`, `/api/pwa-icon/512`), SVG icon (`public/icons/icon.svg`), and offline app-shell caching (`public/sw.js`) for mobile home-screen installation.
+- **Themes & Appearance:** Switch between `System`, `Slate Dark`, `AMOLED` pure black, and `Light` themes with 5 accent presets (`Violet`, `Blue`, `Emerald`, `Amber`, `Rose`), toggleable frosted glass blur, reduce-motion mode, shimmer skeleton placeholders, and smooth decode transitions.
 
-### Media Gallery, Search & Discovery
+### Media Gallery, Live Photos, Upload & Metadata Editor
 - **Wide Format Support:**
   - **Photos:** `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.bmp`, `.heic`, `.heif`, `.avif`, `.dng` — native multi-tile Apple HEIC/HEIF decoding via `libheif` (`heif-thumbnailer` & `heif-dec`) and Sharp conversion for browsers.
-  - **Videos:** `.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.m4v` — HTTP `206` Range-request streaming for instant scrubbing, plus single-pass FFmpeg thumbnail/preview extraction and QuickTime ISO-6709 GPS / creation-time parsing.
-- **Square & Justified Grids:** Toggle between uniform **Square Crop** and **Justified Aspect Ratio** rows preserving photo aspect ratios, with customizable desktop (`3–8`) and mobile (`2–4`) column counts and grid gap spacing (`Tight`, `Normal`, `Relaxed`).
-- **Unified Search & Quick Filters:** Instant search bar (`Cmd/Ctrl + K` shortcut on desktop) filtering across filename, ISO date, month/year name, and named people, combined with **All / Photos / Videos** tabs and **Favorites** / **Geotagged** quick filter pills.
-- **"On This Day" Memories Strip:** Collapsible horizontal strip at the top of **Photos** highlighting memories captured on the same month/day in past years (`GET /api/memories/on-this-day`), automatically hidden when none exist or when filtering.
-- **Quick Timeline Scrubber:** Floating right-edge scrub track displaying the active month/year pill while scrolling **Photos** or **Timeline**.
+  - **Videos:** `.mp4`, `.mov`, `.avi`, `.mkv`, `.webm`, `.m4v` — HTTP `206` Range-request streaming for instant scrubbing, plus FFmpeg thumbnail/preview extraction and QuickTime ISO-609 GPS / creation-time parsing.
+- **Apple Live Photo Pairing:** Automatically pairs matching-stem photo + short `.mov`/`.mp4` (`duration <= 5.5s`) files on scan via `live_video_id` / `is_live_companion`, collapsing them cleanly in grids under a `LIVE` badge and transcoding `.mov` companions lazily to cached H.264/AAC previews (`/api/video/:id?live=1`) so browsers can play Live Photo motion inline (`click`, hover, hold, or `Space`).
+- **Direct Web Upload:** Drag-and-drop overlay anywhere on desktop or click the **Upload** button (`POST /api/upload`) to stream files with real-time progress, automatic SHA-256 deduplication against existing library hashes, automatic YYYY-MM folder placement under `<MEDIA_PATH>/<UPLOAD_DIR_NAME>/`, and immediate SQLite indexing.
+- **Single & Batch Date/Time & Rotation Editor:** Non-destructive rotation override (`0°`, `90°`, `180°`, `270°` — rotates cached thumbs/previews/full renders via `?r=` and swaps dimensions cleanly), exact date assignment or `±days` / `±hours` shift, plus optional EXIF `DateTimeOriginal` write-back when `exiftool` is installed (`PUT /api/media/metadata`).
+- **Unified Search, Filters & Memories:** Instant search (`Cmd/Ctrl + K`) across filenames, captions, person names, relations, categories, verified & predicted place names, and dates, plus **All / Photos / Videos** tabs, **Favorites**, **Geotagged**, and **Archived** filter pills, the collapsible **"On This Day"** Memories strip, and right-edge **Quick Timeline Scrubber**.
 
-### Favorites, Custom Albums & Multi-Select Batch Mode
-- **Favorites:** One-click heart button on grid hover, inside the Lightbox, or in batch mode, backed by `is_favorite` in SQLite and a dedicated **Favorites** view.
-- **Custom Albums:** Create albums, manage 2×2 preview collage covers (`previewThumbs`), rename albums inline, and add or remove media via `albums` / `album_media` tables in SQLite.
-- **Multi-Select Batch Actions:** Enter selection mode from the header button, `Shift + Click` range selection on desktop, or long-press on mobile, using the floating bottom bar to bulk **Favorite**, **Add to Album** (or **Remove** inside an album), **View Selected on Map**, or **Download**.
+### Library Hygiene & Safety (`Trash`, `Duplicates`, `Clutter & Docs`)
+- **30-Day Recoverable Recycle Bin (`Trash`):**
+  - Moving items to Trash (from Lightbox, `Del`/`Backspace`, grid, or Multi-Select) performs an atomic rename (`fs.rename` with cross-device fallback) into `<MEDIA_PATH>/.gallery_trash/<mediaId>_<filename>` and offers an instant **Undo** toast action.
+  - Trashed files are ignored by the scanner and excluded from all standard views, Search, People, Places, Favorites, Albums, Shares, and AI daemons.
+  - Configurable retention (`TRASH_RETENTION_DAYS`, default `30`, adjustable to `7`/`14`/`30`/`60` days in Settings) with automatic startup + 12-hour expiration sweeps and an explicit confirmation modal for **Restore**, **Delete Forever**, and **Empty Trash**.
+- **Automatic Duplicate Detection (Never Auto-Deletes):**
+  - `duplicate-daemon.js` groups identical files (`file_size` + streaming `SHA-256`) and visually similar shots (64-bit `dHash` computed with Sharp + 10-band Pigeonhole Hamming search under `Strict`/`Balanced`/`Loose` sensitivity), scoring resolution/exif/format to mark the **Best Copy**.
+  - Side-by-side comparison cards let you toggle **Keep** / **To Trash**, **Keep All (Ignore)**, or **Trash X & Keep Y** (with reversible Trash + Undo).
+- **Automatic Clutter & Document Organizer (Never Auto-Moves):**
+  - `clutter-daemon.js` combines EXIF camera absence, filename heuristics (`Screenshot`, `WhatsApp`, `Document`, etc.), FastVLM caption signals, and `96×96` Sharp luminance/saturation/edge analysis to flag `documents`, `screenshots`, and `chat_saved` items for user review.
+  - **Organize Selected** supports **Move to Folder on Disk + Add to Album** (defaulting to `<MEDIA_PATH>/_Organized/...` + archiving via `is_archived` out of the main feed unless **Archived** filter is enabled), **Add to Album Only**, **Move to Hidden Vault**, or **Not Clutter** dismissal.
 
-### Upgraded Lightbox Viewer
-- **Zoom, Pan & Backdrop:** `1400px` medium previews (`GET /api/preview/:id`) with neighbor preloading, optional dynamic ambient blurred backdrop (`#lightbox-ambient`), pinch-to-zoom, scroll-wheel zoom, double-click zoom (`2.5×`), and pointer drag panning.
-- **Slideshow & Filmstrip:** Play/pause slideshow button with optional Ken Burns pan/zoom animation and configurable interval (`3s`, `5s`, `8s`, `12s`), plus a toggleable bottom thumbnail filmstrip and keyboard/touch navigation (`←`, `→`, `Esc`, `I`).
-- **Details Panel & Video Defaults:** Slide-over (desktop) / bottom-sheet (mobile) `ⓘ` metadata drawer kept closed by default on videos so playback controls stay unobstructed, showing capture date, size/duration, resolution, interactive **People** chips, clickable **View on Map** coordinates, direct **Original Download** (`GET /api/download/:id`), plus configurable video defaults (autoplay on open, start muted, loop short clips `< 15s`).
+### Privacy & Sharing (`Hidden Vault`, `Share Links`)
+- **PIN-Protected Hidden Vault:**
+  - Protected by salted `crypto.scryptSync` PIN verification and an `HttpOnly; SameSite=Strict` cookie session (`src/services/vault.js`) with configurable auto-lock (`1m`, `5m`, `15m`, or `On Tab Switch`).
+  - Strictly enforces HTTP `403` across `/api/thumb/:id`, `/api/preview/:id`, `/api/full/:id`, `/api/download/:id`, `/api/video/:id`, `/api/media/:id`, `/api/face-crop/:faceId`, and `/api/hidden/media` when locked; hidden items never appear in Search, Timeline, People, Places, Albums, Recommendations, Duplicates, Clutter, or Shares.
+  - Can optionally be hidden from the sidebar via Settings (`hideSidebarHiddenEntry`) and revealed anytime with `Ctrl/Cmd + Shift + H`.
+- **Shareable Read-Only Links (`/s/:token`):**
+  - Generate time-limited (`24h`, `7d`, `30d`, `never`) read-only links for a single photo/video, Multi-Select batch, or album, with optional scrypt-hashed passcode protection, download toggle, and offline zero-dependency SVG QR code (`public/js/qr.js`).
+  - Strictly scoped to non-hidden, non-trashed items belonging to the token (`403` for out-of-scope IDs, `401` when locked, `404`/`410` once revoked or expired), plus an Active Shared Links manager & 1-click **Revoke** inside Settings.
 
-### Viewport-First Loading Efficiency
-- **Two-Tier Client Image Scheduler:** Dual `IntersectionObserver`s (`visibleImageObserver` and `nearImageObserver`) prioritize items currently inside the viewport (`?p=high`, `fetchPriority="high"`, LIFO) and abort off-screen prefetch requests during rapid scrolling, with configurable prefetch profiles (`Conservative`, `Balanced`, `Aggressive` capped safely at `<= 8` concurrent requests).
-- **Priority Thumbnail Queue & Disconnect Abort:** Server-side worker pool (`MAX_CONCURRENCY = 3`) with LIFO `high` / FIFO `normal` / idle `low` queues, in-flight deduplication, request-close cancellation (`AbortController`), in-memory cache sets (`thumbs`, `previews`, `faces`), atomic temp-file writes, immutable HTTP caching (`max-age=31536000, immutable`), and an idle background thumbnail pre-warmer.
-- **Fast SQLite Queries:** WAL mode with `busy_timeout = 5000`, foreign keys enabled, pre-compiled prepared statements, and expression indexes (`COALESCE(date_taken, date_modified)`, `strftime('%Y-%m', ...)`, `strftime('%Y-%m-%d', ...)`).
+### Five Independent Always-On Background AI & Hygiene Daemons
+All five workers run as **standalone, PID-locked Node.js daemons** managed via `systemd --user` with `Nice`, `CPUQuota`, `MemoryHigh`, and `MemoryMax` resource limits so they continue processing **even when `server.js` is stopped**, reporting independent state in SQLite `ai_worker_state`:
 
-### Always-On Background AI Face Recognition (`People`)
-- **Local ONNX Inference (`onnxruntime-node`):**
-  - **SCRFD-500M** (`models/det_500m.onnx`) for EXIF-oriented face & 5-point landmark detection.
-  - **MobileFaceNet WebFace600K** (`models/w600k_mbf.onnx`) for 5-point least-squares affine face alignment and 512-dimensional L2-normalized embeddings.
-- **Smart Person Clustering:** Incremental face matching combined with periodic **DBSCAN** cosine clustering (`EPSILON = 0.45`) that preserves existing person IDs and user-assigned names across runs.
-- **People Tab:** Displays cached `200×200` EXIF-oriented face-crop avatars with distinct photo counts, infinite-scroll person galleries, inline click-to-rename (`PUT /api/people/:id`), and interactive **Merge People** dialog (`POST /api/people/merge`).
-- **24/7 Background Daemon:** Runs independently via [src/ai/daemon.js](src/ai/daemon.js) and a lingering `systemd --user` service (`gallery-face-indexer.service`), continuing face indexing and periodic media rescans **even when `server.js` is stopped**. Live progress is shared via SQLite (`ai_worker_state`) and displayed in the sidebar card, top status pill, and Settings modal.
+1. **Face Recognition Daemon (`src/ai/daemon.js` → `gallery-face-indexer.service`):** Local `onnxruntime-node` inference using **SCRFD-500M** and **MobileFaceNet WebFace600K** + incremental DBSCAN cosine clustering.
+2. **Location Prediction Daemon (`src/ai/location-daemon.js` → `gallery-location-indexer.service`):** Temporal-spatial interpolation + **DINOv2-small quantized** visual embedding k-NN predictions stored in `.gallery_cache/predicted_locations.json`.
+3. **Caption Suggestion Daemon (`src/ai/caption-daemon.js` → `gallery-caption-indexer.service`):** Local `@huggingface/transformers` **`onnx-community/FastVLM-0.5B-ONNX`** contextual captions incorporating tagged people/relations and location names (with optional `florence2-base` / `florence2-large` fallback).
+4. **Duplicate Detection Daemon (`src/ai/duplicate-daemon.js` → `gallery-duplicate-indexer.service`):** Two-stage exact SHA-256 and 64-bit dHash similarity detector with best-copy scoring (read-only suggestions only).
+5. **Clutter & Document Organizer Daemon (`src/ai/clutter-daemon.js` → `gallery-clutter-indexer.service`):** Hybrid EXIF + filename + caption + Sharp luminance/saturation/edge classifier for documents, screenshots, and saved chat media (review-first, never auto-moves).
 
-### Expandable / Collapsible `Timeline` View
-- **Three Viewing Modes:** Switch between **Month**, **Day**, and **Stream** (continuous date-grouped feed).
-- **Interactive Collapse & Expand:** Collapse or expand individual Month groups (**Month** mode) or two-level Month banners and Day groups (**Day** mode); collapsed rows show a 4-thumbnail stack (`previewThumbs`) and item counts, while expanded groups lazy-load grids with `Show more` pagination.
-- **Quick Navigation:** One-click **Collapse All / Expand All** toggle and sticky **Year Quick-Jump** pill bar.
-
-### Explorable Google Maps `Places` View
-- **Interactive Map Explorer:** Plots geotagged photos and videos with dynamic screen-space zoom clustering, photo-thumbnail pin markers, and cluster count badges.
-- **Works Out-of-the-Box (No API Key Required):** Uses locally vendored **Leaflet 1.9.4** (`public/vendor/leaflet/`) with Google Maps **Map**, **Satellite**, and **Terrain** tile layers by default.
-- **Optional Official Google Maps JS SDK:** Set `GOOGLE_MAPS_API_KEY` in `.env` to use the official Google Maps JavaScript SDK (with automatic fallback to Google tile layers if unavailable).
-- **Location Controls & Subset View:** `Fit All`, `In View`, `Zoom In`, direct `Google Maps ↗` links, **View Selected on Map** multi-select filter, and slide-over / bottom drawer backed by `POST /api/media/batch`.
-
-### Customizable Settings Panel
-Accessible from the sidebar or mobile header (`gallery_settings_v3` persisted in `localStorage`, with JSON **Export**, **Import**, and **Reset Defaults**):
-- **Appearance:** Theme (`System`, `Slate Dark`, `AMOLED`, `Light`), 5 Accent Color presets, Frosted Glass Blur toggle, Reduce Motion toggle.
-- **Gallery & Grid:** Grid Layout (`Square Crop` / `Justified Aspect`), Desktop & Mobile Column sliders, Grid Gap (`Tight` / `Normal` / `Relaxed`), overlay toggles (Video Duration Badges, Favorite Hearts, Hover Captions).
-- **Viewer & Playback:** Ambient Blur Backdrop toggle, Bottom Filmstrip toggle, Slideshow Interval (`3s` / `5s` / `8s` / `12s`) & Ken Burns Effect toggle, Video Autoplay / Start Muted / Loop Short Videos (`<15s`).
-- **Navigation & Defaults:** Default Startup Tab, Default Timeline Mode (`Month` / `Day` / `Stream`), Default Places Map Layer (`Map` / `Satellite` / `Terrain`).
-- **Performance & Server:** Prefetch Profile (`Conservative`, `Balanced`, `Aggressive`), live library & favorite/album counts, manual **Rescan Library**, and **Face Indexer Daemon** `Start` / `Stop` controls with PID & heartbeat readout.
+### People, Sticky Timeline, Google Maps Places, Lightbox & Stats
+- **People:** Inline **Name**, **Category** (`Family`, `Friends`, `Teachers`, `Colleagues`, `Acquaintances`, `Other`, or custom), and **Relation** (`Father`, `Mother`, `Sister`, `Brother`, `Partner`, etc.), category filter pills, optional **Group by Category**, and cluster **Merge**.
+- **Sticky Timeline:** `Month`, `Day`, and `Stream` modes with collapsible 4-thumb stacks, Year Quick-Jump bar, scroll-spy, and synchronized `--sticky-header-offset` across desktop and mobile.
+- **Places:** Locally vendored Leaflet 1.9.4 + Google Maps tile layers (or optional `GOOGLE_MAPS_API_KEY`), verified vs. AI-suggested pin filter, and interactive **Edit Pin** (`PUT/DELETE /api/locations/predicted/:id`).
+- **Upgraded Lightbox:** Dynamic ambient blur, pinch/wheel/double-tap zoom + pan, slideshow + Ken Burns, bottom filmstrip, Live Photo playback, Rotate `+90°`, Share, Hide, Trash (`Del`/`Backspace`), inline FastVLM caption editor, and interactive People/Place metadata drawer.
+- **Stats Dashboard:** Library & cache footprint KPIs, **Storage & Hygiene** summary cards (Recycle Bin, Duplicate Savings, Clutter Queue), 5 independent daemon control cards with Start/Stop and throughput telemetry, and zero-dependency SVG charts.
 
 ---
 
 ## Requirements
 
 - **Node.js** 18+ (Node.js 20 or 22 LTS recommended)
-- **FFmpeg** (`ffmpeg` & `ffprobe`) for video metadata, range thumbnails, and previews
+- **FFmpeg** (`ffmpeg` & `ffprobe`) for video metadata, thumbnails, keyframes, and Live Photo H.264 previews
 - **libheif** CLI tools & plugins for HEIC/HEIF decoding on Debian / Raspberry Pi OS:
   ```bash
   sudo apt-get update && sudo apt-get install -y ffmpeg libheif-examples heif-thumbnailer libheif-plugin-libde265 libheif-plugin-jpegdec libheif-plugin-jpegenc
   ```
-- **systemd** (user session with lingering) if installing the always-on background face-indexer service
+- **Optional:** `exiftool` (`libimage-exiftool-perl`) if you want the Metadata Editor to write `DateTimeOriginal` back into image files on disk
+- **systemd** (user session with lingering) for running all five background AI & hygiene services across logins/reboots
 
 ---
 
@@ -86,12 +83,12 @@ npm install
 
 # 2. Configure environment variables
 cp .env.example .env
-# Edit .env to set MEDIA_PATH, PORT, and optional GOOGLE_MAPS_API_KEY
+# Edit .env to set MEDIA_PATH, PORT, CAPTION_MODEL, TRASH_RETENTION_DAYS, UPLOAD_DIR_NAME, and optional GOOGLE_MAPS_API_KEY
 
-# 3. Download AI ONNX models (det_500m.onnx + w600k_mbf.onnx)
+# 3. Download all AI models into models/face, models/location, and models/caption
 npm run download-models
 
-# 4. Install & start the always-on background face-indexer service
+# 4. Install, enable & start all five always-on systemd --user services
 npm run install-service
 
 # 5. Start the web gallery server
@@ -106,25 +103,29 @@ The server listens on port **3001** by default:
 
 | Script | Command | Description |
 |--------|---------|-------------|
-| `npm start` | `node server.js` | Start the Express gallery server, initial background media scan, idle thumbnail pre-warmer, and ensure the face-indexer daemon is running |
+| `npm start` | `node server.js` | Start Express server, initial scan, expired-trash sweep, idle thumbnail pre-warmer, and ensure all 5 daemons are active |
 | `npm run dev` | `node --watch server.js` | Start server with automatic restart on file edits |
-| `npm run scan` | `node -e "..."` | Run a standalone media directory scan and exit |
-| `npm run download-models` | `node scripts/download-models.js` | Download `det_500m.onnx` and `w600k_mbf.onnx` into `models/` |
-| `npm run face-indexer` | `node src/ai/daemon.js` | Run the persistent background face-indexer daemon in the foreground |
-| `npm run install-service` | `node scripts/install-indexer-service.js` | Install, enable, and start `gallery-face-indexer.service` under `systemd --user` with linger enabled |
+| `npm run scan` | `node -e "..."` | Run a standalone media directory scan + Live Photo pairing and exit |
+| `npm run download-models` | `node scripts/download-models.js` | Download ONNX models into `models/face/`, `models/location/`, and `models/caption/` |
+| `npm run face-indexer` | `node src/ai/daemon.js` | Run Face Recognition daemon in foreground |
+| `npm run location-indexer` | `node src/ai/location-daemon.js` | Run Location Prediction daemon in foreground |
+| `npm run caption-indexer` | `node src/ai/caption-daemon.js` | Run AI Caption Suggestion daemon in foreground |
+| `npm run duplicate-indexer` | `node src/ai/duplicate-daemon.js` | Run Duplicate Detection daemon in foreground |
+| `npm run clutter-indexer` | `node src/ai/clutter-daemon.js` | Run Clutter & Document Organizer daemon in foreground |
+| `npm run install-service` | `node scripts/install-indexer-service.js` | Install, enable, and start all 5 `systemd --user` services with linger enabled |
 
-### Managing the Background Face-Indexer Service
+### Managing the Background Daemons
 
 ```bash
-# Check live service status
-systemctl --user status gallery-face-indexer.service
+# Check live status of all five services
+systemctl --user status gallery-face-indexer gallery-location-indexer gallery-caption-indexer gallery-duplicate-indexer gallery-clutter-indexer
 
-# Stream background indexer logs
-journalctl --user -u gallery-face-indexer.service -f
+# Stream logs for a service
+journalctl --user -u gallery-duplicate-indexer.service -f
 
-# Restart or stop the background indexer
-systemctl --user restart gallery-face-indexer.service
-systemctl --user stop gallery-face-indexer.service
+# Restart or stop a worker individually
+systemctl --user restart gallery-clutter-indexer.service
+systemctl --user stop gallery-caption-indexer.service
 ```
 
 ---
@@ -137,46 +138,81 @@ Set environment variables or create a `.env` file in the project root (see [.env
 |----------|---------|-------------|
 | `MEDIA_PATH` | `/media/pasan/PHOTOS/` | Absolute path to your photo & video library |
 | `PORT` | `3001` | HTTP server port |
-| `GOOGLE_MAPS_API_KEY` | *(empty)* | Optional Google Maps JavaScript API key; if omitted, uses keyless Google Maps tile layers with Leaflet |
+| `GOOGLE_MAPS_API_KEY` | *(empty)* | Optional Google Maps JavaScript API key; uses keyless Google tile layers with Leaflet if omitted |
+| `CAPTION_MODEL` | `fastvlm` | AI captioning engine key: `fastvlm` (default) \| `florence2-base` \| `florence2-large` |
+| `TRASH_RETENTION_DAYS` | `30` | Default retention window (days) before trashed items in `.gallery_trash` are permanently purged |
+| `UPLOAD_DIR_NAME` | `Uploads` | Relative subfolder inside `MEDIA_PATH` where direct web/PWA uploads are stored (`YYYY-MM/`) |
+
+Persistent cleanup & privacy settings (`trash_retention_days`, `trash_auto_purge`, `duplicate_sensitivity`, `clutter_default_mode`, `clutter_base_folder`, `clutter_hide_from_main`, `hidden_auto_lock_minutes`) are also configurable live in **Settings → Cleanup & Privacy** (`PUT /api/settings/server`).
 
 ---
 
 ## REST API
 
+### Core Media, Streaming & PWA
 | Method & Endpoint | Query / Body | Description |
 |-------------------|--------------|-------------|
-| `GET /api/config` | — | Client configuration (`googleMapsApiKey`) |
-| `GET /api/stats` | — | Total photos/videos, size, scan status, people count, location count, favorites count, albums count, and background AI progress |
-| `GET /api/media` | `?page=1&limit=60&type=all\|photo\|video&q=...&favorite=1&geotagged=1&personId=...&year=...&month=...` | Paginated media list with unified multi-token search and filter flags |
-| `POST /api/media/batch` | `{ "ids": [1, 2, ...] }` | Fetch metadata for up to 500 media IDs in a single query |
-| `POST /api/media/favorites/batch` | `{ "ids": [1, 2, ...], "isFavorite": true }` | Bulk set or clear favorite status across selected media items |
-| `POST /api/media/:id/favorite` | `{ "isFavorite": true }` *(optional, toggles if omitted)* | Toggle or set favorite status for a single media item |
-| `GET /api/media/:id` | — | Single media item metadata including detected `faces` |
-| `GET /api/thumb/:id` | `?p=high` | 320px thumbnail JPEG (`?p=high` prioritizes viewport items) |
-| `GET /api/preview/:id` | — | 1400px medium preview JPEG |
-| `GET /api/full/:id` | — | Full-resolution photo (auto-converts HEIC/HEIF/DNG/AVIF to JPEG) |
-| `GET /api/download/:id` | — | Download original unmodified photo or video file (`Content-Disposition: attachment`) |
-| `GET /api/video/:id` | `Range` header | Video stream with HTTP `206` partial content range support |
-| `POST /api/scan` | — | Trigger a manual background media directory rescan |
-| `GET /api/people` | `?page=1&limit=48` | Paginated detected person clusters with face-crop avatars and photo counts |
-| `GET /api/people/:id/media` | `?page=1&limit=60` | Paginated media containing a specific person |
-| `PUT /api/people/:id` | `{ "name": "Alice" }` | Rename a person cluster (send `null` or empty string to clear) |
-| `POST /api/people/merge` | `{ "sourceId": 1, "targetId": 2 }` | Merge two person clusters into one |
-| `GET /api/face-crop/:faceId` | — | Cached `200×200` EXIF-oriented face crop JPEG |
-| `GET /api/timeline` | `?mode=month\|day\|continuous&period=...&page=1&limit=60` | Period summaries (with `previewThumbs`) or paginated media for a specific month/day/stream |
-| `GET /api/locations` | — | Compact GPS coordinates (`id`, `lat`, `lng`, `type`, `date`) for map exploration |
-| `GET /api/albums` | — | List all custom albums with cover URLs, 4-thumb previews (`previewThumbs`), and item counts |
-| `POST /api/albums` | `{ "name": "...", "description": "...", "mediaIds": [1, 2] }` | Create a custom album and optionally add initial media items |
-| `GET /api/albums/:id` | — | Fetch single album details |
-| `PUT /api/albums/:id` | `{ "name": "...", "description": "..." }` | Update album name and/or description |
-| `DELETE /api/albums/:id` | — | Delete an album (`album_media` rows cascade) |
-| `GET /api/albums/:id/media` | `?page=1&limit=60` | Paginated media items inside an album |
-| `POST /api/albums/:id/media` | `{ "mediaIds": [1, 2] }` | Add media items to an album |
-| `DELETE /api/albums/:id/media` | `{ "mediaIds": [1, 2] }` | Remove media items from an album |
-| `GET /api/memories/on-this-day` | `?monthDay=MM-DD` *(optional)* | Highlight groups & items captured on the same calendar day in prior years |
-| `GET /api/ai/status` | — | Live status, PID, heartbeat, error count, and progress of the background face-indexer daemon |
-| `POST /api/ai/start` | — | Ensure / spawn the detached background face-indexer daemon |
-| `POST /api/ai/stop` | — | Send `SIGTERM` to a running face-indexer daemon |
+| `GET /manifest.json`, `GET /sw.js` | — | PWA web manifest and offline shell service worker |
+| `GET /api/pwa-icon/:size` | `:size` = `192\|512` | Cached generated PNG app icon |
+| `GET /api/config` | — | Client configuration (`googleMapsApiKey`, `captionModel`, `exiftoolAvailable`, `hasHiddenPin`, `appSettings`) |
+| `PUT /api/settings/server` | `{ key: value, ... }` | Update server-side cleanup, duplicate sensitivity, clutter folder, and vault auto-lock rules |
+| `GET /api/stats` | — | Library totals, storage, scan state, people, locations, favorites, albums, captions, trash, duplicates, clutter, and 5-daemon status |
+| `GET /api/stats/detailed` | — | Rich analytics payload, cache footprint breakdown, hygiene stats, SVG chart series, and all 5 worker telemetry cards |
+| `GET /api/media` | `?page=1&limit=60&type=...&q=...&favorite=1&geotagged=1&includeArchived=1&personId=...&year=...&month=...` | Paginated media list (excludes trashed, locked hidden, and Live companion videos) |
+| `POST /api/media/batch` | `{ "ids": [1, 2, ...] }` | Batch metadata lookup (up to 500 IDs; excludes hidden items unless unlocked) |
+| `POST /api/media/favorites/batch` | `{ "ids": [1, 2], "isFavorite": true }` | Bulk favorite / unfavorite |
+| `POST /api/media/:id/favorite` | `{ "isFavorite": true }` *(optional)* | Toggle or set favorite |
+| `GET /api/media/:id` | — | Single item metadata with `faces`, captions, Live Photo info, and verified/predicted location (`403` if hidden & locked) |
+| `PUT /api/media/:id/caption` | `{ "caption": "..." }` | Save or clear user caption |
+| `POST /api/media/:id/caption/regenerate` | — | Queue priority AI caption regeneration |
+| `PUT /api/media/metadata` | `{ "ids": [...], "dateTaken": "...", "shiftMinutes": 0, "rotationDelta": 90, "writeExif": false }` | Batch/single date-time edit or shift + non-destructive rotation override (with optional `exiftool` write-back) |
+| `POST /api/upload` | `multipart/form-data` (`files`) | Streaming upload with SHA-256 duplicate skipping & immediate SQLite indexing |
+| `GET /api/thumb/:id` | `?p=high&r=...` | 320px cover thumbnail (`403` if hidden & locked) |
+| `GET /api/preview/:id` | `?r=...` | 1400px preview JPEG (`403` if hidden & locked) |
+| `GET /api/full/:id` | `?r=...` | Full-resolution converted JPEG (`403` if hidden & locked) |
+| `GET /api/download/:id` | — | Original unmodified file download (`403` if hidden & locked) |
+| `GET /api/video/:id` | `Range`, `?live=1` | HTTP `206` video streaming (`?live=1` serves cached H.264/AAC preview for `.mov` Live Photos) |
+| `POST /api/scan` | — | Trigger manual library scan & Live Photo pairing |
+
+### People, Timeline, Places, Albums & Memories
+| Method & Endpoint | Query / Body | Description |
+|-------------------|--------------|-------------|
+| `GET /api/people` | `?page=1&limit=48` | Person clusters with avatars, `relation`, `category`, counts |
+| `GET /api/people/:id/media` | `?page=1&limit=60` | Paginated media for a person |
+| `PUT /api/people/:id` | `{ "name": "...", "relation": "...", "category": "..." }` | Update person metadata (flags related captions stale) |
+| `POST /api/people/merge` | `{ "sourceId": 1, "targetId": 2 }` | Merge two person clusters |
+| `GET /api/face-crop/:faceId` | — | `200×200` face avatar (`403` if source media is hidden & locked) |
+| `GET /api/timeline` | `?mode=month\|day\|continuous&period=...&page=1` | Collapsible period summaries or continuous date stream |
+| `GET /api/locations` | `?source=all\|verified\|predicted` | Map pins combining verified GPS & AI-predicted coordinates |
+| `PUT /api/locations/predicted/:id` | `{ "lat": ..., "lng": ..., "placeName": "..." }` | Confirm or edit location pin in `predicted_locations.json` |
+| `DELETE /api/locations/predicted/:id` | — | Dismiss AI location prediction (`status: "removed"`) |
+| `GET /api/albums/recommendations` | — | Smart album suggestions |
+| `POST /api/albums/recommendations/dismiss` | `{ "key": "..." }` | Dismiss suggested album |
+| `GET/POST /api/albums`, `GET/PUT/DELETE /api/albums/:id`, `POST/DELETE /api/albums/:id/media` | JSON | Full custom album CRUD & membership management |
+| `GET /api/memories/on-this-day` | `?monthDay=MM-DD` | Prior-year highlights matching today's calendar day |
+
+### Trash, Duplicates, Clutter, Hidden Vault, Share Links & AI Daemons
+| Method & Endpoint | Query / Body | Description |
+|-------------------|--------------|-------------|
+| `POST /api/media/trash` | `{ "ids": [...] }` | Soft-delete items atomically to `.gallery_trash/` (paired Live Photos move together) |
+| `GET /api/trash` | `?page=1&limit=60` | Paginated Trash items with `daysRemaining` and `totalSizeHuman` |
+| `POST /api/trash/restore` | `{ "ids": [...] }` | Restore trashed files back to original paths cleanly |
+| `DELETE /api/trash` | `{ "ids": [...], "confirm": true }` or `{ "emptyAll": true, "confirm": true }` | Permanently delete files in `.gallery_trash/`, caches & DB rows |
+| `GET /api/duplicates` | `?type=all\|exact\|similar&page=1` | Pending duplicate comparison groups with best-copy markers & savings |
+| `POST /api/duplicates/:groupId/dismiss` | — | Mark group ignored (`Keep All`) |
+| `POST /api/duplicates/:groupId/resolve` | `{ "trashIds": [...] }` | Trash chosen duplicate copies and mark group resolved |
+| `GET /api/clutter` | `?category=all\|documents\|screenshots\|chat_saved` | Pending clutter/document review items with confidence & suggested destination |
+| `POST /api/clutter/apply` | `{ "ids": [...], "mode": "move_folder_album\|album_only\|hide", ... }` | Execute user-confirmed move/album/archive/hide action |
+| `POST /api/clutter/dismiss` | `{ "ids": [...] }` | Mark selected items as `Not Clutter` |
+| `GET /api/hidden/status` | — | Vault PIN configuration & session lock status |
+| `POST /api/hidden/pin` | `{ "pin": "...", "currentPin": "..." }` | Set or change scrypt-hashed Hidden PIN & issue `HttpOnly` cookie |
+| `POST /api/hidden/unlock` / `POST /api/hidden/lock` | `{ "pin": "..." }` / — | Unlock vault session cookie or lock & expire immediately |
+| `POST /api/media/hide` | `{ "ids": [...], "hidden": true\|false }` | Hide media (unhiding requires unlocked session) |
+| `GET /api/hidden/media` | `?page=1&limit=60` | List hidden items (`403` when locked) |
+| `GET/POST /api/shares`, `DELETE /api/shares/:token` | `{ "shareType": "...", "expiresIn": "7d", "passcode": "..." }` | Create, list, and revoke read-only share links |
+| `GET /s/:token`, `GET /api/s/:token`, `POST /api/s/:token/unlock` | `{ "passcode": "..." }` | Standalone public read-only gallery viewer & passcode verification |
+| `GET /api/s/:token/{thumb\|preview\|video\|download}/:mediaId` | — | Strictly scoped share asset delivery (`401`/`403`/`404`/`410`) |
+| `GET /api/ai/status`, `POST /api/ai/:worker/{start\|stop}` | `:worker` = `face\|location\|caption\|duplicate\|clutter` | Control any of the 5 independent daemons (`POST /api/ai/caption/regenerate-all` queues global caption refresh) |
 
 ---
 
@@ -184,50 +220,63 @@ Set environment variables or create a `.env` file in the project root (see [.env
 
 ```text
 Gallery_Server/
-├── server.js                          # Express server entry point, initial scan, daemon check & pre-warmer
-├── package.json                       # Dependencies and npm scripts
-├── .env.example                       # Sample environment configuration
+├── server.js                          # Express server, static assets, initial scan, auto-purge sweep & 5-daemon check
+├── package.json                       # Dependencies and npm scripts (all 5 indexers + install-service)
+├── .env.example                       # Sample env config (CAPTION_MODEL, TRASH_RETENTION_DAYS, UPLOAD_DIR_NAME)
 ├── scripts/
-│   ├── download-models.js             # Downloads det_500m.onnx and w600k_mbf.onnx
-│   └── install-indexer-service.js     # Installs systemd --user gallery-face-indexer.service
-├── models/                            # Local ONNX models (det_500m.onnx, w600k_mbf.onnx)
+│   ├── download-models.js             # Downloads face, DINOv2-small location, and FastVLM caption models
+│   └── install-indexer-service.js     # Installs all 5 systemd --user services with Nice/CPUQuota/MemoryMax
+├── models/
+│   ├── face/                          # det_500m.onnx, w600k_mbf.onnx
+│   ├── location/                      # dinov2_small_quantized.onnx
+│   └── caption/                       # Cached onnx-community/FastVLM-0.5B-ONNX (q8/q4) or Florence-2 weights
 ├── src/
-│   ├── config.js                      # Zero-dependency .env loader and exported runtime config
-│   ├── db.js                          # SQLite database (WAL, foreign keys, migrations, prepared queries)
+│   ├── config.js                      # Zero-dependency .env loader, TRASH_DIR, TRASH_RETENTION_DAYS, UPLOAD_DIR_NAME
+│   ├── db.js                          # SQLite WAL DB, v1-v5 migrations, Live Photo pairing, Trash/Vault/Shares queries
 │   ├── heic.js                        # Native libheif decoding helpers (heif-thumbnailer & heif-dec)
-│   ├── scanner.js                     # Recursive media scanner, EXIF/GPS & FFprobe video metadata extraction
-│   ├── thumbnailer.js                 # Viewport-priority worker queue, Sharp/FFmpeg generators, cache sets & pre-warmer
+│   ├── scanner.js                     # Media scanner (ignores .gallery_trash), EXIF/GPS, FFprobe, Live Photo pairing
+│   ├── thumbnailer.js                 # Rotation-aware thumb/preview/full cache, Live Photo H.264 preview & pre-warmer
 │   ├── routes/
-│   │   └── api.js                     # REST API endpoints (media, favorites, albums, memories, people, places, AI)
+│   │   ├── api.js                     # Protected library, hygiene, vault, upload, metadata, share admin & daemon APIs
+│   │   └── share.js                   # Strictly scoped public read-only share routes (/api/s/:token/*)
+│   ├── services/
+│   │   ├── album-recommender.js       # Smart album recommendation engine
+│   │   ├── file-ops.js                # Atomic trash/restore/purge, Live companion expansion, HTTP 206 streaming & clutter moves
+│   │   ├── predicted-locations.js     # Atomic JSON store (.gallery_cache/predicted_locations.json)
+│   │   ├── upload-handler.js          # Streaming multipart uploader with SHA-256 dedup & YYYY-MM placement
+│   │   └── vault.js                   # Salted scrypt PIN/passcode hashing & HttpOnly vault/share sessions
 │   └── ai/
-│       ├── daemon.js                  # Always-on standalone background face-indexing daemon (PID lock + rescan loop)
-│       ├── indexer.js                 # Daemon lifecycle coordinator & status reader
-│       ├── face-detector.js           # SCRFD-500M detector with letterboxing & distance2bbox decoding
-│       ├── face-embedder.js           # MobileFaceNet embedder with 5-point similarity warp
-│       └── clustering.js              # Incremental matching + DBSCAN cosine clustering (preserves names)
+│       ├── daemon.js                  # Standalone Face Recognition daemon (SCRFD + MobileFaceNet + DBSCAN)
+│       ├── location-daemon.js         # Standalone Location Prediction daemon (Temporal + DINOv2 k-NN)
+│       ├── caption-daemon.js          # Standalone AI Caption daemon (FastVLM-0.5B + context sync)
+│       ├── caption-engine.js          # @huggingface/transformers FastVLM / Florence-2 engine & video keyframes
+│       ├── duplicate-daemon.js        # Standalone Duplicate Detection daemon (SHA-256 + 64-bit dHash Pigeonhole)
+│       ├── clutter-daemon.js          # Standalone Clutter & Document daemon (EXIF + Vision stats + FastVLM)
+│       ├── indexer.js                 # 5-worker coordinator (systemd --user & spawn fallback)
+│       ├── face-detector.js           # SCRFD-500M detector with letterboxing
+│       ├── face-embedder.js           # MobileFaceNet embedder with 5-point warp
+│       └── clustering.js              # Incremental matching + DBSCAN cosine clustering
 ├── public/
-│   ├── index.html                     # Zero-build SPA shell (sidebar, mobile tab bar, views, modals & lightbox)
-│   ├── css/
-│   │   └── style.css                  # Multi-theme design system (Slate Dark, AMOLED, Light + 5 accent presets)
+│   ├── index.html                     # Zero-build SPA shell (sidebar, 5-tab mobile bar + More sheet, v5 views & modals)
+│   ├── share.html                     # Standalone zero-dependency public read-only share viewer
+│   ├── manifest.json                  # PWA web app manifest
+│   ├── sw.js                          # Offline app-shell cache service worker
+│   ├── icons/icon.svg                 # Vector gallery app icon
+│   ├── css/style.css                  # Multi-theme design system, v5 Cleanup/Vault/Share/Mobile styles
 │   ├── js/
-│   │   ├── app.js                     # Navigation, search/filters, memories, timeline, albums, people & scrubber
-│   │   ├── state.js                   # Settings persistence (localStorage), theme/grid CSS variables & app state
+│   │   ├── app.js                     # Navigation, Mobile More sheet, search/filters, memories, timeline, people, albums
+│   │   ├── cleanup.js                 # Trash, Duplicates, Clutter Organizer, Hidden Vault, Upload, Metadata & Share UI
+│   │   ├── qr.js                      # Zero-dependency SVG QR code generator
+│   │   ├── stats.js                   # Stats dashboard, Hygiene summary cards, SVG charts & 5-daemon controls
+│   │   ├── state.js                   # Settings persistence (localStorage) & shared client state
 │   │   ├── api.js                     # REST API client wrappers
-│   │   ├── image-loader.js            # Two-tier IntersectionObserver viewport scheduler & prefetch profiles
-│   │   ├── grid.js                    # Gallery cards, Shift+Click / long-press multi-select, favorite sync & helpers
-│   │   ├── lightbox.js                # Ambient backdrop, zoom/pan, slideshow/Ken Burns, filmstrip & metadata sheet
-│   │   ├── places.js                  # Leaflet / Google Maps explorer, zoom clustering & location photo drawer
-│   │   └── settings.js                # 5-tab Settings UI, JSON export/import, library rescan & AI daemon controls
+│   │   ├── image-loader.js            # Two-tier IntersectionObserver scheduler & LIFO prefetching
+│   │   ├── grid.js                    # Gallery cards, multi-select, favorite/toast/live/trash badges
+│   │   ├── lightbox.js                # Zoom/pan, Live Photo playback, rotation/share/hide/trash tools & metadata drawer
+│   │   ├── places.js                  # Leaflet / Google Maps explorer, AI pins, Edit Pin & drawer
+│   │   └── settings.js                # 6-tab Settings modal including Cleanup & Privacy and Active Shares manager
 │   └── vendor/leaflet/                # Locally vendored Leaflet 1.9.4 assets
-│       ├── leaflet.css
-│       └── leaflet.js
-└── .gallery_cache/                    # Generated caches, SQLite DB & daemon PID lock (gitignored)
-    ├── gallery.db
-    ├── face-indexer.pid
-    ├── thumbs/
-    ├── previews/
-    ├── full/
-    └── faces/
+└── .gallery_cache/                    # Generated caches, SQLite DB, predicted JSON & 5 daemon PID locks (gitignored)
 ```
 
 ---

@@ -17,7 +17,9 @@ const PREVIEW_DIR = path.join(__dirname, '..', '..', '.gallery_cache', 'previews
 
 const MODELS_DIR = path.join(__dirname, '..', '..', 'models');
 const MODEL_CANDIDATES = [
+  path.join(MODELS_DIR, 'face', 'det_500m.onnx'),
   path.join(MODELS_DIR, 'det_500m.onnx'),
+  path.join(MODELS_DIR, 'face', 'scrfd_500m_bnkps_shape640x640.onnx'),
   path.join(MODELS_DIR, 'scrfd_500m_bnkps_shape640x640.onnx'),
 ];
 

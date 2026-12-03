@@ -223,3 +223,11 @@ package-lock.json
 
 # Gallery cache (thumbnails, previews, SQLite DB)
 .gallery_cache/
+
+# Downloaded AI/ONNX models (fetched via `npm run download-models`)
+models/
+*.onnx
+*.safetensors
+
+# Local media trash directory if MEDIA_PATH is ever inside repo
+.gallery_trash/

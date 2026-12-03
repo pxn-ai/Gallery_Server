@@ -7,10 +7,30 @@ const SVG_CHECK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" s
 const SVG_PLAY = '<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
 
 let toastTimer = null;
-export function showToast(message, durationMs = 2600) {
+export function showToast(message, optsOrMs = 2600) {
   const el = document.getElementById('toast');
   if (!el) return;
-  el.textContent = message;
+  const opts = typeof optsOrMs === 'number' ? { durationMs: optsOrMs } : (optsOrMs || {});
+  const durationMs = opts.durationMs || 2800;
+
+  el.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = message;
+  el.appendChild(span);
+
+  if (opts.actionLabel && typeof opts.onAction === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    btn.textContent = opts.actionLabel;
+    btn.addEventListener('click', async () => {
+      el.classList.add('hidden');
+      clearTimeout(toastTimer);
+      await opts.onAction();
+    });
+    el.appendChild(btn);
+  }
+
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add('hidden'), durationMs);
@@ -78,12 +98,37 @@ export function syncSelectionUI() {
   const batchBar = document.getElementById('batch-bar');
   const batchCount = document.getElementById('batch-count');
   const removeAlbumBtn = document.getElementById('batch-remove-album-btn');
+  const favBtn = document.getElementById('batch-fav-btn');
+  const albumBtn = document.getElementById('batch-album-btn');
+  const editMetaBtn = document.getElementById('batch-edit-meta-btn');
+  const shareBtn = document.getElementById('batch-share-btn');
+  const hideBtn = document.getElementById('batch-hide-btn');
+  const unhideBtn = document.getElementById('batch-unhide-btn');
+  const mapBtn = document.getElementById('batch-map-btn');
+  const dlBtn = document.getElementById('batch-download-btn');
+  const trashBtn = document.getElementById('batch-trash-btn');
+  const restoreBtn = document.getElementById('batch-restore-btn');
+  const purgeBtn = document.getElementById('batch-purge-btn');
+
   if (batchBar) batchBar.classList.toggle('hidden', !active);
   if (batchCount) batchCount.textContent = `${count} selected`;
-  if (removeAlbumBtn) {
-    const inAlbum = state.activeTab === 'albums' && Boolean(state.albums.detail);
-    removeAlbumBtn.classList.toggle('hidden', !inAlbum);
-  }
+
+  const inTrash = state.activeTab === 'trash';
+  const inHidden = state.activeTab === 'hidden';
+  const inAlbum = state.activeTab === 'albums' && Boolean(state.albums.detail);
+
+  removeAlbumBtn?.classList.toggle('hidden', !inAlbum);
+  favBtn?.classList.toggle('hidden', inTrash);
+  albumBtn?.classList.toggle('hidden', inTrash || inHidden);
+  editMetaBtn?.classList.toggle('hidden', inTrash);
+  shareBtn?.classList.toggle('hidden', inTrash || inHidden);
+  hideBtn?.classList.toggle('hidden', inTrash || inHidden);
+  unhideBtn?.classList.toggle('hidden', !inHidden);
+  mapBtn?.classList.toggle('hidden', inTrash || inHidden);
+  dlBtn?.classList.toggle('hidden', inTrash);
+  trashBtn?.classList.toggle('hidden', inTrash);
+  restoreBtn?.classList.toggle('hidden', !inTrash);
+  purgeBtn?.classList.toggle('hidden', !inTrash);
 }
 
 export function syncFavoriteUI(mediaId, isFavorite) {
@@ -115,6 +160,36 @@ export function syncFavoriteUI(mediaId, isFavorite) {
   });
 }
 
+export function syncMediaFieldsInMemory(mediaId, fields) {
+  const lists = [
+    state.photos.items,
+    state.favorites.items,
+    state.memories.items,
+    state.people.items,
+    state.albums.detail?.items,
+    state.timeline.continuousItems,
+    state.places.drawerItems,
+  ];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && item.id === mediaId) Object.assign(item, fields);
+    }
+  }
+  for (const g of state.timeline.groups.values()) {
+    for (const item of g.items) {
+      if (item && item.id === mediaId) Object.assign(item, fields);
+    }
+  }
+  if (fields.caption !== undefined) {
+    document.querySelectorAll(`.gallery-item[data-media-id="${mediaId}"] .gallery-caption`).forEach((capEl) => {
+      if (fields.caption) {
+        capEl.textContent = fields.caption;
+      }
+    });
+  }
+}
+
 export async function handleFavoriteToggle(item) {
   const nextVal = !item.isFavorite;
   syncFavoriteUI(item.id, nextVal);
@@ -129,7 +204,8 @@ export async function handleFavoriteToggle(item) {
   }
 }
 
-export function createGalleryItem(item, index, itemList, { onOpen, onFavoriteChanged } = {}) {
+export function createGalleryItem(item, index, itemList, opts = {}) {
+  const { onOpen, onFavoriteChanged } = opts;
   const div = document.createElement('div');
   div.className = 'gallery-item skeleton';
   div.dataset.index = String(index);
@@ -162,20 +238,35 @@ export function createGalleryItem(item, index, itemList, { onOpen, onFavoriteCha
   });
   div.appendChild(selBtn);
 
-  // Quick favorite heart
-  const favBtn = document.createElement('button');
-  favBtn.type = 'button';
-  favBtn.className = `item-fav-btn${item.isFavorite ? ' active' : ''}`;
-  favBtn.title = item.isFavorite ? 'Remove from favorites' : 'Add to favorites';
-  favBtn.setAttribute('aria-label', 'Toggle favorite');
-  favBtn.setAttribute('aria-pressed', item.isFavorite ? 'true' : 'false');
-  favBtn.innerHTML = SVG_HEART;
-  favBtn.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const updated = await handleFavoriteToggle(item);
-    if (onFavoriteChanged) onFavoriteChanged(item, updated);
-  });
-  div.appendChild(favBtn);
+  // Quick favorite heart (hidden inside Trash view)
+  if (opts?.mode !== 'trash') {
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = `item-fav-btn${item.isFavorite ? ' active' : ''}`;
+    favBtn.title = item.isFavorite ? 'Remove from favorites' : 'Add to favorites';
+    favBtn.setAttribute('aria-label', 'Toggle favorite');
+    favBtn.setAttribute('aria-pressed', item.isFavorite ? 'true' : 'false');
+    favBtn.innerHTML = SVG_HEART;
+    favBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const updated = await handleFavoriteToggle(item);
+      if (onFavoriteChanged) onFavoriteChanged(item, updated);
+    });
+    div.appendChild(favBtn);
+  }
+
+  // Live Photo or Trash retention pill badge
+  if (item.daysRemaining !== undefined) {
+    const tBadge = document.createElement('div');
+    tBadge.className = 'trash-days-badge';
+    tBadge.textContent = `${item.daysRemaining}d left`;
+    div.appendChild(tBadge);
+  } else if (item.isLivePhoto) {
+    const lBadge = document.createElement('div');
+    lBadge.className = 'live-badge';
+    lBadge.textContent = 'LIVE';
+    div.appendChild(lBadge);
+  }
 
   // Video duration pill
   if (item.type === 'video') {
@@ -185,10 +276,10 @@ export function createGalleryItem(item, index, itemList, { onOpen, onFavoriteCha
     div.appendChild(badge);
   }
 
-  // Optional hover caption
+  // Optional hover caption (AI/user caption takes priority, fallback to date + name)
   const caption = document.createElement('div');
   caption.className = 'gallery-caption';
-  caption.textContent = `${item.date ? fmtDate(item.date) + ' · ' : ''}${item.name}`;
+  caption.textContent = item.caption || `${item.date ? fmtDate(item.date) + ' · ' : ''}${item.name}`;
   div.appendChild(caption);
 
   // Mobile long-press to enter selection mode

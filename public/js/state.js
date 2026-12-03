@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS = {
   defaultView: 'photos',
   defaultTimelineMode: 'month',
   defaultMapLayer: 'roadmap',
+  hideSidebarHiddenEntry: false,
 
   prefetchProfile: 'balanced', // 'conservative' | 'balanced' | 'aggressive'
 };
@@ -133,7 +134,7 @@ export function onSettingsChange(fn) {
 }
 
 export const state = {
-  config: { googleMapsApiKey: null },
+  config: { googleMapsApiKey: null, exiftoolAvailable: false, hasHiddenPin: false, appSettings: {} },
   stats: null,
   aiStatus: null,
   activeTab: 'photos',
@@ -144,9 +145,49 @@ export const state = {
     q: '',
     favOnly: false,
     geoOnly: false,
+    includeArchived: false,
     loading: false,
     hasMore: true,
     items: [],
+  },
+
+  duplicates: {
+    type: 'all',
+    page: 1,
+    hasMore: true,
+    loading: false,
+    groups: [],
+    reclaimableHuman: '0 B',
+    total: 0,
+  },
+
+  clutter: {
+    category: 'all',
+    page: 1,
+    hasMore: true,
+    loading: false,
+    items: [],
+    selectedIds: new Set(),
+    counts: { all: 0, documents: 0, screenshots: 0, chat_saved: 0 },
+  },
+
+  hidden: {
+    hasPin: false,
+    unlocked: false,
+    page: 1,
+    hasMore: true,
+    loading: false,
+    items: [],
+  },
+
+  trash: {
+    page: 1,
+    hasMore: true,
+    loading: false,
+    items: [],
+    total: 0,
+    totalSizeHuman: '0 B',
+    retentionDays: 30,
   },
 
   memories: {
@@ -175,12 +216,15 @@ export const state = {
   albums: {
     loaded: false,
     list: [],
+    recommendations: [],
     detail: null, // { album, page, hasMore, loading, items }
   },
 
   people: {
     loaded: false,
     list: [],
+    categoryFilter: 'all',
+    groupByCategory: false,
     dirty: false,
     detail: null,
     page: 1,
@@ -188,6 +232,8 @@ export const state = {
     loading: false,
     items: [],
   },
+
+  statsDetailed: null,
 
   timeline: {
     mode: 'month',
@@ -203,7 +249,9 @@ export const state = {
   places: {
     loaded: false,
     allPoints: [],
+    sourceFilter: 'all', // 'all' | 'verified' | 'predicted'
     overridePoints: null,
+    editingItem: null,
     mapEngine: null,
     leafletMap: null,
     googleMap: null,

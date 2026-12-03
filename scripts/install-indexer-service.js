@@ -1,6 +1,12 @@
 /**
- * Install and enable the always-on systemd --user background service
- * for the AI face-indexer daemon so face indexing runs even when server.js is stopped.
+ * Install and enable all five always-on systemd --user background services:
+ *   - gallery-face-indexer.service
+ *   - gallery-location-indexer.service
+ *   - gallery-caption-indexer.service
+ *   - gallery-duplicate-indexer.service
+ *   - gallery-clutter-indexer.service
+ *
+ * Includes CPUQuota, MemoryMax, and Nice directives to keep Raspberry Pi responsive.
  */
 const fs = require('fs');
 const os = require('os');
@@ -8,47 +14,111 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
-const DAEMON_PATH = path.join(ROOT_DIR, 'src', 'ai', 'daemon.js');
-const SERVICE_NAME = 'gallery-face-indexer.service';
 const USER_SYSTEMD_DIR = path.join(os.homedir(), '.config', 'systemd', 'user');
-const SERVICE_PATH = path.join(USER_SYSTEMD_DIR, SERVICE_NAME);
 
-function install() {
-  fs.mkdirSync(USER_SYSTEMD_DIR, { recursive: true });
+const SERVICES = [
+  {
+    name: 'gallery-face-indexer.service',
+    description: 'Gallery Server Always-On AI Face Recognition Daemon',
+    scriptPath: path.join(ROOT_DIR, 'src', 'ai', 'daemon.js'),
+    nice: 10,
+    cpuQuota: '120%',
+    memoryHigh: '550M',
+    memoryMax: '768M',
+  },
+  {
+    name: 'gallery-location-indexer.service',
+    description: 'Gallery Server Always-On AI Location Prediction Daemon',
+    scriptPath: path.join(ROOT_DIR, 'src', 'ai', 'location-daemon.js'),
+    nice: 12,
+    cpuQuota: '80%',
+    memoryHigh: '384M',
+    memoryMax: '512M',
+  },
+  {
+    name: 'gallery-caption-indexer.service',
+    description: 'Gallery Server Always-On AI Caption Suggestion Daemon',
+    scriptPath: path.join(ROOT_DIR, 'src', 'ai', 'caption-daemon.js'),
+    nice: 15,
+    cpuQuota: '160%',
+    memoryHigh: '1650M',
+    memoryMax: '2500M',
+  },
+  {
+    name: 'gallery-duplicate-indexer.service',
+    description: 'Gallery Server Always-On Duplicate Detection Daemon',
+    scriptPath: path.join(ROOT_DIR, 'src', 'ai', 'duplicate-daemon.js'),
+    nice: 14,
+    cpuQuota: '70%',
+    memoryHigh: '256M',
+    memoryMax: '420M',
+  },
+  {
+    name: 'gallery-clutter-indexer.service',
+    description: 'Gallery Server Always-On Clutter & Document Organizer Daemon',
+    scriptPath: path.join(ROOT_DIR, 'src', 'ai', 'clutter-daemon.js'),
+    nice: 14,
+    cpuQuota: '70%',
+    memoryHigh: '256M',
+    memoryMax: '420M',
+  },
+];
 
-  const unitContent = `[Unit]
-Description=Gallery Server Always-On AI Face Indexer
+function buildUnitContent(svc) {
+  return `[Unit]
+Description=${svc.description}
 After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=${ROOT_DIR}
-ExecStart=${process.execPath} ${DAEMON_PATH}
+ExecStart=${process.execPath} ${svc.scriptPath}
 Restart=always
-RestartSec=5
-Nice=10
+RestartSec=6
+Nice=${svc.nice}
+CPUQuota=${svc.cpuQuota}
+MemoryHigh=${svc.memoryHigh}
+MemoryMax=${svc.memoryMax}
 Environment=NODE_ENV=production
 
 [Install]
 WantedBy=default.target
 `;
+}
 
-  fs.writeFileSync(SERVICE_PATH, unitContent);
-  console.log(`✅ Wrote systemd user unit: ${SERVICE_PATH}`);
+function install() {
+  fs.mkdirSync(USER_SYSTEMD_DIR, { recursive: true });
+
+  for (const svc of SERVICES) {
+    const unitPath = path.join(USER_SYSTEMD_DIR, svc.name);
+    fs.writeFileSync(unitPath, buildUnitContent(svc));
+    console.log(`✅ Wrote systemd user unit: ${unitPath}`);
+  }
 
   execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' });
-  execFileSync('systemctl', ['--user', 'enable', '--now', SERVICE_NAME], { stdio: 'inherit' });
+
+  for (const svc of SERVICES) {
+    execFileSync('systemctl', ['--user', 'enable', '--now', svc.name], { stdio: 'inherit' });
+  }
 
   try {
     const user = os.userInfo().username;
     execFileSync('loginctl', ['enable-linger', user], { stdio: 'pipe' });
-    console.log(`✅ Enabled lingering for user ${user} (runs across logout/boot)`);
+    console.log(`✅ Enabled lingering for user ${user} (daemons run across logout/boot)`);
   } catch (err) {
-    console.warn(`⚠ Could not enable loginctl linger automatically (${err.message}); service will still run for active user sessions.`);
+    console.warn(`⚠ Could not enable loginctl linger automatically (${err.message}); services will still run for active user sessions.`);
   }
 
-  console.log('\n📋 Service status:');
-  execFileSync('systemctl', ['--user', 'status', SERVICE_NAME, '--no-pager'], { stdio: 'inherit' });
+  console.log('\n📋 Installed AI services status:');
+  for (const svc of SERVICES) {
+    try {
+      execFileSync('systemctl', ['--user', 'status', svc.name, '--no-pager', '-n', '5'], { stdio: 'inherit' });
+    } catch (_) {}
+  }
 }
 
-install();
+if (require.main === module) {
+  install();
+}
+
+module.exports = { SERVICES, install };

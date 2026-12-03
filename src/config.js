@@ -37,9 +37,21 @@ function loadEnvFile(envPath) {
 
 loadEnvFile(ENV_PATH);
 
+const RAW_CAPTION_MODEL = (process.env.CAPTION_MODEL || 'fastvlm').trim().toLowerCase();
+const VALID_CAPTION_MODELS = new Set(['fastvlm', 'florence2-base', 'florence2-large']);
+const MEDIA_PATH = process.env.MEDIA_PATH || '/media/pasan/PHOTOS/';
+const RAW_RETENTION = parseInt(process.env.TRASH_RETENTION_DAYS, 10);
+const TRASH_RETENTION_DAYS = Number.isFinite(RAW_RETENTION) ? Math.max(1, Math.min(365, RAW_RETENTION)) : 30;
+const RAW_UPLOAD_DIR = (process.env.UPLOAD_DIR_NAME || 'Uploads').trim().replace(/[\\/]+/g, '/').replace(/^\/+|\/+$/g, '');
+const UPLOAD_DIR_NAME = RAW_UPLOAD_DIR && !RAW_UPLOAD_DIR.includes('..') ? RAW_UPLOAD_DIR : 'Uploads';
+
 module.exports = {
   ROOT_DIR,
   PORT: parseInt(process.env.PORT, 10) || 3001,
-  MEDIA_PATH: process.env.MEDIA_PATH || '/media/pasan/PHOTOS/',
+  MEDIA_PATH,
+  TRASH_DIR: path.join(MEDIA_PATH, '.gallery_trash'),
+  TRASH_RETENTION_DAYS,
+  UPLOAD_DIR_NAME,
   GOOGLE_MAPS_API_KEY: (process.env.GOOGLE_MAPS_API_KEY || '').trim() || null,
+  CAPTION_MODEL: VALID_CAPTION_MODELS.has(RAW_CAPTION_MODEL) ? RAW_CAPTION_MODEL : 'fastvlm',
 };

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Shared Gallery</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --surface: #151b28;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f5fa;
+      --muted: #98a3b8;
+      --accent: #7c6cff;
+      --accent-bright: #a78bfa;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+      min-height: 100vh;
+    }
+    .share-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 14, 22, 0.88);
+      backdrop-filter: blur(18px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .share-title-wrap h1 { font-size: 18px; font-weight: 700; }
+    .share-meta { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .share-badge {
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(124, 108, 255, 0.16);
+      border: 1px solid rgba(124, 108, 255, 0.35);
+      color: var(--accent-bright);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .share-main { max-width: 1280px; margin: 0 auto; padding: 20px; }
+    .share-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 8px;
+    }
+    .share-item {
+      position: relative;
+      aspect-ratio: 1 / 1;
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--surface);
+      cursor: pointer;
+    }
+    .share-item img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.2s ease; }
+    .share-item:hover img { transform: scale(1.03); }
+    .pill-overlay {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .center-card {
+      max-width: 400px;
+      margin: 80px auto;
+      padding: 28px;
+      border-radius: 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .input {
+      width: 100%;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+    .btn {
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn-ghost { background: rgba(255,255,255,0.09); border: 1px solid var(--border); }
+    .err-msg { color: #f87171; font-size: 13px; }
+    .hidden { display: none !important; }
+    .lb {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(5, 7, 11, 0.96);
+      display: flex;
+      flex-direction: column;
+    }
+    .lb-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 18px;
+      gap: 10px;
+    }
+    .lb-stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      position: relative;
+      overflow: hidden;
+    }
+    .lb-stage img, .lb-stage video {
+      max-width: 96vw;
+      max-height: 78vh;
+      object-fit: contain;
+      border-radius: 6px;
+    }
+    .lb-cap {
+      text-align: center;
+      padding: 10px 20px 18px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .lb-nav {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid var(--border);
+      color: #fff;
+      font-size: 20px;
+      cursor: pointer;
+    }
+    .lb-prev { left: 16px; }
+    .lb-next { right: 16px; }
+  </style>
+</head>
+<body>
+  <header class="share-header">
+    <div class="share-title-wrap">
+      <h1 id="share-title">Shared Gallery</h1>
+      <div id="share-meta" class="share-meta">Loading…</div>
+    </div>
+    <span class="share-badge">Read-Only Share</span>
+  </header>
+
+  <main class="share-main">
+    <div id="share-gate" class="center-card hidden">
+      <h2 id="gate-title">Passcode Protected</h2>
+      <p id="gate-sub" class="share-meta">Enter the passcode to view this shared collection.</p>
+      <form id="unlock-form" style="display:flex;flex-direction:column;gap:10px;">
+        <input id="passcode-input" class="input" type="password" placeholder="Enter passcode…" autocomplete="off" required>
+        <div id="unlock-err" class="err-msg hidden"></div>
+        <button type="submit" class="btn">Unlock Share</button>
+      </form>
+    </div>
+
+    <div id="share-error" class="center-card hidden">
+      <h2 id="err-title">Share Unavailable</h2>
+      <p id="err-desc" class="share-meta"></p>
+    </div>
+
+    <div id="share-grid" class="share-grid hidden"></div>
+  </main>
+
+  <div id="lb" class="lb hidden">
+    <div class="lb-top">
+      <span id="lb-counter" class="share-meta"></span>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button id="lb-live" class="btn btn-ghost hidden" type="button">Play LIVE</button>
+        <a id="lb-dl" class="btn btn-ghost hidden" download>Download</a>
+        <button id="lb-close" class="btn btn-ghost" type="button">Close</button>
+      </div>
+    </div>
+    <div class="lb-stage">
+      <div id="lb-media"></div>
+      <button id="lb-prev" class="lb-nav lb-prev" type="button">&#8249;</button>
+      <button id="lb-next" class="lb-nav lb-next" type="button">&#8250;</button>
+    </div>
+    <div id="lb-cap" class="lb-cap"></div>
+  </div>
+
+  <script type="module">
+    const token = decodeURIComponent(location.pathname.split('/s/')[1]?.split('/')[0] || '');
+    const titleEl = document.getElementById('share-title');
+    const metaEl = document.getElementById('share-meta');
+    const gateEl = document.getElementById('share-gate');
+    const errEl = document.getElementById('share-error');
+    const gridEl = document.getElementById('share-grid');
+    const lb = document.getElementById('lb');
+    const lbMedia = document.getElementById('lb-media');
+    const lbLive = document.getElementById('lb-live');
+    const lbDl = document.getElementById('lb-dl');
+    const lbCap = document.getElementById('lb-cap');
+    const lbCounter = document.getElementById('lb-counter');
+
+    let items = [];
+    let allowDownload = true;
+    let curIdx = -1;
+
+    async function loadShare() {
+      const res = await fetch(`/api/s/${encodeURIComponent(token)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        gateEl.classList.add('hidden');
+        gridEl.classList.add('hidden');
+        errEl.classList.remove('hidden');
+        document.getElementById('err-desc').textContent = data.error || 'This share link does not exist or has expired.';
+        metaEl.textContent = 'Unavailable';
+        return;
+      }
+
+      titleEl.textContent = data.title || 'Shared Gallery';
+      document.title = titleEl.textContent;
+      const expText = data.expiresAt ? `Expires ${new Date(data.expiresAt).toLocaleDateString()}` : 'No expiration';
+
+      if (data.locked) {
+        gateEl.classList.remove('hidden');
+        gridEl.classList.add('hidden');
+        metaEl.textContent = `${data.itemCount} items · Passcode required · ${expText}`;
+        return;
+      }
+
+      gateEl.classList.add('hidden');
+      errEl.classList.add('hidden');
+      gridEl.classList.remove('hidden');
+      items = data.items || [];
+      allowDownload = Boolean(data.allowDownload);
+      metaEl.textContent = `${items.length} ${items.length === 1 ? 'item' : 'items'} · ${expText}`;
+
+      gridEl.innerHTML = '';
+      items.forEach((it, idx) => {
+        const card = document.createElement('div');
+        card.className = 'share-item';
+        const badge = it.isLivePhoto ? '<span class="pill-overlay">LIVE</span>' : it.type === 'video' ? '<span class="pill-overlay">VIDEO</span>' : '';
+        card.innerHTML = `<img src="${it.thumbUrl}" loading="lazy" alt="${it.name}">${badge}`;
+        card.addEventListener('click', () => openLb(idx));
+        gridEl.appendChild(card);
+      });
+    }
+
+    function openLb(idx) {
+      if (idx < 0 || idx >= items.length) return;
+      curIdx = idx;
+      const it = items[idx];
+      lbCounter.textContent = `${idx + 1} / ${items.length}`;
+      lbCap.textContent = it.caption || it.name || '';
+      if (allowDownload && it.downloadUrl) {
+        lbDl.href = it.downloadUrl;
+        lbDl.classList.remove('hidden');
+      } else {
+        lbDl.classList.add('hidden');
+      }
+      lbLive.classList.toggle('hidden', !it.isLivePhoto);
+
+      lbMedia.innerHTML = '';
+      if (it.type === 'video') {
+        const v = document.createElement('video');
+        v.src = it.videoUrl;
+        v.poster = it.thumbUrl;
+        v.controls = true;
+        v.playsInline = true;
+        v.autoplay = true;
+        lbMedia.appendChild(v);
+      } else {
+        const img = document.createElement('img');
+        img.src = it.previewUrl;
+        img.alt = it.name || '';
+        lbMedia.appendChild(img);
+      }
+      lb.classList.remove('hidden');
+    }
+
+    lbLive.addEventListener('click', () => {
+      const it = items[curIdx];
+      if (!it || !it.liveVideoUrl) return;
+      lbMedia.innerHTML = '';
+      const v = document.createElement('video');
+      v.src = it.liveVideoUrl;
+      v.controls = false;
+      v.playsInline = true;
+      v.autoplay = true;
+      v.onended = () => openLb(curIdx);
+      lbMedia.appendChild(v);
+    });
+
+    document.getElementById('lb-close').onclick = () => {
+      const v = lbMedia.querySelector('video');
+      if (v) v.pause();
+      lb.classList.add('hidden');
+    };
+    document.getElementById('lb-prev').onclick = () => openLb(curIdx - 1);
+    document.getElementById('lb-next').onclick = () => openLb(curIdx + 1);
+
+    document.getElementById('unlock-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errMsg = document.getElementById('unlock-err');
+      errMsg.classList.add('hidden');
+      const passcode = document.getElementById('passcode-input').value;
+      const res = await fetch(`/api/s/${encodeURIComponent(token)}/unlock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode }),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        errMsg.textContent = j.error || 'Incorrect passcode';
+        errMsg.classList.remove('hidden');
+        return;
+      }
+      loadShare();
+    });
+
+    loadShare();
+  </script>
+</body>
+</html>

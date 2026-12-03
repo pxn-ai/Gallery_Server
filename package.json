@@ -9,6 +9,10 @@
     "scan": "node -e \"const {scanMedia} = require('./src/scanner'); scanMedia().then(() => process.exit(0))\"",
     "download-models": "node scripts/download-models.js",
     "face-indexer": "node src/ai/daemon.js",
+    "location-indexer": "node src/ai/location-daemon.js",
+    "caption-indexer": "node src/ai/caption-daemon.js",
+    "duplicate-indexer": "node src/ai/duplicate-daemon.js",
+    "clutter-indexer": "node src/ai/clutter-daemon.js",
     "install-service": "node scripts/install-indexer-service.js"
   },
   "keywords": [
@@ -20,6 +24,7 @@
   ],
   "license": "MIT",
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "better-sqlite3": "^11.8.1",
     "canvas": "^3.1.0",
     "exifr": "^7.1.3",

@@ -12,7 +12,7 @@ const MEDIA_PATH = config.MEDIA_PATH;
 // Supported extensions
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif', '.avif', '.dng']);
 const VIDEO_EXTS = new Set(['.mp4', '.mov', '.avi', '.mkv', '.webm', '.m4v']);
-const IGNORE_DIRS = new Set(['.Spotlight-V100', '.Trashes', '.fseventsd', '@eaDir', '.DS_Store']);
+const IGNORE_DIRS = new Set(['.gallery_trash', '.Spotlight-V100', '.Trashes', '.fseventsd', '@eaDir', '.DS_Store']);
 
 function parseIso6709(str) {
   if (!str || typeof str !== 'string') return null;
@@ -194,10 +194,11 @@ async function scanMedia(progressCallback) {
   const existingRows = db.getAllMediaPathsAndSizes();
   const existingMap = new Map(existingRows.map(r => [r.file_path, r]));
 
-  // Remove DB entries for files that no longer exist
+  // Remove DB entries for files that no longer exist (never purge items safely stored in .gallery_trash)
   const currentPaths = new Set(files.map(f => f.path));
   let removed = 0;
   for (const existingRow of existingRows) {
+    if (existingRow.deleted_at) continue;
     if (!currentPaths.has(existingRow.file_path)) {
       db.deleteFacesByMedia(existingRow.id);
       db.clearAiScanForMedia(existingRow.id);
@@ -282,11 +283,63 @@ async function scanMedia(progressCallback) {
     }
   }
 
+  const livePairs = db.pairAllLivePhotos();
+
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
   console.log(`\n✅ Scan complete in ${elapsed}s`);
-  console.log(`   📸 ${scanned} new | ⏭ ${skipped} cached | 📍 ${gpsFound} GPS | ❌ ${errors} errors\n`);
+  console.log(`   📸 ${scanned} new | ⏭ ${skipped} cached | 📍 ${gpsFound} GPS | 🎞 ${livePairs} Live Photos | ❌ ${errors} errors\n`);
 
-  return { scanned, skipped, errors, total: files.length, gpsFound };
+  return { scanned, skipped, errors, total: files.length, gpsFound, livePairs };
 }
 
-module.exports = { scanMedia, collectMediaFiles };
+/**
+ * Index or refresh a single newly uploaded / moved media file immediately.
+ */
+async function indexSingleFile(filePath, fileHash = null) {
+  const ext = path.extname(filePath).toLowerCase();
+  const type = PHOTO_EXTS.has(ext) ? 'photo' : VIDEO_EXTS.has(ext) ? 'video' : null;
+  if (!type) throw new Error(`Unsupported file format: ${ext}`);
+
+  const stat = fs.statSync(filePath);
+  let width = null, height = null, duration = null, dateTaken = null;
+  let latitude = null, longitude = null;
+
+  if (type === 'photo') {
+    const meta = await probePhoto(filePath);
+    ({ width, height, dateTaken, latitude, longitude } = meta);
+  } else {
+    const meta = await probeVideo(filePath);
+    ({ width, height, duration, dateTaken, latitude, longitude } = meta);
+  }
+
+  db.upsertMedia({
+    file_path: filePath,
+    file_name: path.basename(filePath),
+    media_type: type,
+    file_size: stat.size,
+    width,
+    height,
+    duration,
+    date_taken: dateTaken,
+    date_modified: stat.mtime.toISOString(),
+    latitude,
+    longitude,
+  });
+
+  const item = db.getMediaByPath(filePath);
+  if (item && fileHash) {
+    db.setFileHash(item.id, fileHash);
+  }
+  db.pairAllLivePhotos();
+  return db.getMediaById(item.id);
+}
+
+module.exports = {
+  scanMedia,
+  collectMediaFiles,
+  indexSingleFile,
+  probePhoto,
+  probeVideo,
+  PHOTO_EXTS,
+  VIDEO_EXTS,
+};

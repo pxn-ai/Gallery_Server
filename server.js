@@ -2,9 +2,11 @@ const express = require('express');
 const path = require('path');
 const config = require('./src/config');
 const apiRoutes = require('./src/routes/api');
+const shareRoutes = require('./src/routes/share');
 const { scanMedia } = require('./src/scanner');
 const aiIndexer = require('./src/ai/indexer');
 const { startThumbPrewarmer } = require('./src/thumbnailer');
+const { startTrashAutoPurgeScheduler } = require('./src/services/file-ops');
 
 const PORT = config.PORT;
 const HOST = '0.0.0.0';
@@ -12,7 +14,13 @@ const HOST = '0.0.0.0';
 const app = express();
 
 // Middleware
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
+
+// Ensure sw.js never stays stale in HTTP cache
+app.get('/sw.js', (req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(__dirname, 'public', 'sw.js'));
+});
 
 // Serve static frontend
 app.use(express.static(path.join(__dirname, 'public'), {
@@ -20,7 +28,13 @@ app.use(express.static(path.join(__dirname, 'public'), {
 }));
 
 // API routes
+app.use('/api/s', shareRoutes);
 app.use('/api', apiRoutes);
+
+// Public scoped share viewer page
+app.get('/s/:token', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'share.html'));
+});
 
 // SPA fallback — serve index.html for unknown routes
 app.get('*', (req, res) => {
@@ -45,9 +59,12 @@ app.listen(PORT, HOST, async () => {
   ╚══════════════════════════════════════════════════════╝
   `);
 
-  // Ensure the independent background AI face-indexer daemon is running
-  console.log('🧠 Ensuring background AI face-indexer daemon is active...');
-  aiIndexer.ensureDaemonRunning();
+  // Ensure all 5 independent background AI daemons are active
+  console.log('🧠 Ensuring background AI daemons (face, location, caption, duplicate, clutter) are active...');
+  aiIndexer.ensureAllDaemonsRunning();
+
+  // Start 30-day Recycle Bin auto-purge scheduler
+  startTrashAutoPurgeScheduler();
 
   // Start gentle idle thumbnail pre-warmer
   startThumbPrewarmer();

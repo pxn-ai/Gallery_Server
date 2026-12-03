@@ -14,7 +14,6 @@ import {
   setSelectionMode,
   syncSelectionUI,
   syncFavoriteUI,
-  toggleItemSelection,
   showToast,
   fmtNum,
   fmtDate,
@@ -23,8 +22,26 @@ import {
   fmtDayLabel,
 } from './grid.js';
 import { initLightbox, openLightbox } from './lightbox.js';
-import { initPlacesView, loadPlaces, focusMapAt, showSubsetOnMap, setMapLayer, invalidatePlacesMap } from './places.js';
-import { initSettingsModal, openSettings, closeSettings } from './settings.js';
+import { initPlacesView, loadPlaces, reloadPlaces, focusMapAt, showSubsetOnMap, startPinEdit, setMapLayer, invalidatePlacesMap } from './places.js';
+import { initSettingsModal, openSettings } from './settings.js';
+import { initStatsView, loadStatsDashboard } from './stats.js';
+import {
+  initCleanupModule,
+  initUploader,
+  applySidebarHiddenEntryVisibility,
+  refreshHiddenStatus,
+  loadTrashView,
+  loadDuplicatesView,
+  loadClutterView,
+  loadHiddenView,
+  trashItemsWithUndo,
+  restoreTrashIds,
+  purgeTrashIdsWithConfirm,
+  hideOrUnhideItems,
+  openMetadataModal,
+  quickRotateMediaItems,
+  openShareModal,
+} from './cleanup.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -49,6 +66,7 @@ const el = {
   searchClearBtn: $('search-clear-btn'),
   filterFavBtn: $('filter-fav-btn'),
   filterGeoBtn: $('filter-geo-btn'),
+  filterArchivedBtn: $('filter-archived-btn'),
   searchResultsBadge: $('search-results-badge'),
   selectModeBtn: $('select-mode-btn'),
   scanBtn: $('scan-btn'),
@@ -75,11 +93,15 @@ const el = {
   peopleView: $('view-people'),
   peopleGrid: $('people-grid'),
   peopleCount: $('people-count'),
+  peopleFilterBar: $('people-filter-bar'),
+  peopleGroupToggle: $('people-group-toggle'),
   peopleEmpty: $('people-empty'),
   peopleEmptySub: $('people-empty-sub'),
   personDetail: $('person-detail'),
   personBackBtn: $('person-back-btn'),
   personDetailName: $('person-detail-name'),
+  personDetailBadges: $('person-detail-badges'),
+  personDetailEditBtn: $('person-detail-edit-btn'),
   personDetailCount: $('person-detail-count'),
   personDetailGrid: $('person-detail-grid'),
   personDetailLoader: $('person-detail-loader'),
@@ -88,6 +110,14 @@ const el = {
   mergeSourceSelect: $('merge-source-select'),
   mergeTargetSelect: $('merge-target-select'),
   mergeConfirmBtn: $('merge-confirm-btn'),
+  personMetaModal: $('person-meta-modal'),
+  personMetaForm: $('person-meta-form'),
+  personMetaName: $('person-meta-name'),
+  personMetaCategory: $('person-meta-category'),
+  personMetaRelation: $('person-meta-relation'),
+  personCatChips: $('person-cat-chips'),
+  personRelChips: $('person-rel-chips'),
+  personMetaClearBtn: $('person-meta-clear-btn'),
 
   favoritesGrid: $('favorites-grid'),
   favoritesCount: $('favorites-count'),
@@ -95,6 +125,9 @@ const el = {
   favoritesEmpty: $('favorites-empty'),
 
   albumsMain: $('albums-main'),
+  albumsSuggestionsStrip: $('albums-suggestions-strip'),
+  albumsSuggestionsSub: $('albums-suggestions-sub'),
+  albumsSuggestionsCards: $('albums-suggestions-cards'),
   albumsGrid: $('albums-grid'),
   albumsCount: $('albums-count'),
   albumsEmpty: $('albums-empty'),
@@ -104,6 +137,7 @@ const el = {
   albumBackBtn: $('album-back-btn'),
   albumDetailName: $('album-detail-name'),
   albumDetailCount: $('album-detail-count'),
+  albumShareBtn: $('album-share-btn'),
   albumDeleteBtn: $('album-delete-btn'),
   albumDetailGrid: $('album-detail-grid'),
   albumDetailEmpty: $('album-detail-empty'),
@@ -117,9 +151,21 @@ const el = {
   batchFavBtn: $('batch-fav-btn'),
   batchAlbumBtn: $('batch-album-btn'),
   batchRemoveAlbumBtn: $('batch-remove-album-btn'),
+  batchEditMetaBtn: $('batch-edit-meta-btn'),
+  batchShareBtn: $('batch-share-btn'),
+  batchHideBtn: $('batch-hide-btn'),
+  batchUnhideBtn: $('batch-unhide-btn'),
   batchMapBtn: $('batch-map-btn'),
   batchDownloadBtn: $('batch-download-btn'),
+  batchTrashBtn: $('batch-trash-btn'),
+  batchRestoreBtn: $('batch-restore-btn'),
+  batchPurgeBtn: $('batch-purge-btn'),
   batchCancelBtn: $('batch-cancel-btn'),
+
+  tabMore: $('tab-more'),
+  mobileMoreSheet: $('mobile-more-sheet'),
+  moreSheetBackdrop: $('more-sheet-backdrop'),
+  mobMoreSettingsBtn: $('mob-more-settings-btn'),
 
   quickScrubber: $('quick-scrubber'),
   quickScrubberPill: $('quick-scrubber-pill'),
@@ -130,18 +176,62 @@ const el = {
 let albumPickerPendingItems = [];
 let searchDebounceTimer = null;
 
+function reloadActiveLibraryViews() {
+  state.timeline.data = null;
+  state.photos.page = 1;
+  state.photos.hasMore = true;
+  state.photos.items = [];
+  if (el.gallery) el.gallery.innerHTML = '';
+  if (state.activeTab === 'photos') {
+    updateMemoriesVisibility();
+    loadPhotos();
+  }
+  if (state.activeTab === 'favorites' || state.favorites.loaded) {
+    resetAndLoadFavorites();
+  }
+  if (state.albums.detail) {
+    openAlbumDetail(state.albums.detail.album);
+  } else if (state.activeTab === 'albums') {
+    loadAlbums();
+  }
+  if (state.activeTab === 'people') {
+    state.people.detail ? openPersonDetail(state.people.detail) : loadPeople();
+  }
+  if (state.activeTab === 'timeline') {
+    loadTimeline();
+  }
+  if (state.places.loaded) {
+    reloadPlaces();
+  }
+  if (state.activeTab === 'duplicates') {
+    loadDuplicatesView(true);
+  } else if (state.activeTab === 'clutter') {
+    loadClutterView(true);
+  } else if (state.activeTab === 'trash') {
+    loadTrashView(true);
+  } else if (state.activeTab === 'hidden') {
+    loadHiddenView(true);
+  }
+}
+
 // ═══════════════════════════════════════════
 // BOOTSTRAP
 // ═══════════════════════════════════════════
 function init() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+
   loadSettings();
   configurePrefetchProfile(settings.prefetchProfile);
+  applySidebarHiddenEntryVisibility();
   state.timeline.mode = settings.defaultTimelineMode || 'month';
   syncTimelineModeButtons();
 
   onSettingsChange((next, changed) => {
     if ('prefetchProfile' in changed) configurePrefetchProfile(next.prefetchProfile);
     if ('defaultMapLayer' in changed) setMapLayer(next.defaultMapLayer);
+    if ('hideSidebarHiddenEntry' in changed) applySidebarHiddenEntryVisibility();
   });
 
   setupNavigation();
@@ -157,11 +247,31 @@ function init() {
   setupQuickScrubber();
 
   initPlacesView();
+  initStatsView({
+    onTriggerScan: triggerScan,
+    onSwitchTab: (tab) => switchTab(tab),
+    onOpenPerson: (pid) => {
+      const p = state.people.list.find((x) => x.id === pid) || { id: pid };
+      switchTab('people');
+      openPersonDetail(p);
+    },
+  });
   initSettingsModal({
     onTriggerScan: triggerScan,
     onRefreshStatus: async () => {
-      await Promise.all([refreshStats(), refreshAiStatus()]);
+      await Promise.all([refreshStats(), refreshAiStatus(), refreshHiddenStatus()]);
     },
+  });
+
+  initUploader();
+  initCleanupModule({
+    onOpenLightbox: (idx, list) => openLightbox(idx, list),
+    onRefreshStats: () => refreshStats(),
+    onMediaRestored: () => {
+      refreshStats();
+      reloadActiveLibraryViews();
+    },
+    onSwitchTab: (tab) => switchTab(tab),
   });
 
   initLightbox({
@@ -170,24 +280,44 @@ function init() {
       switchTab('places');
       focusMapAt(lat, lng, mediaId);
     },
+    onEditPlacePin: (item) => {
+      switchTab('places');
+      startPinEdit(item);
+    },
+    onLocationChanged: () => reloadPlaces(),
     onJumpToPerson: (personId, personName) => {
       switchTab('people');
       openPersonDetail({ id: personId, name: personName });
     },
+    onTrash: async (item) => {
+      await trashItemsWithUndo([item]);
+    },
+    onHideToggle: async (item, hide) => {
+      const ok = await hideOrUnhideItems([item], hide);
+      if (!ok && state.activeTab === 'hidden') {
+        document.getElementById('lightbox-close')?.click();
+      }
+      return ok;
+    },
+    onShare: (item) => openShareModal({ shareType: 'single', mediaIds: [item.id], title: item.name }),
+    onRotate: (item, deg) => quickRotateMediaItems([item], deg),
+    onEditMetadata: (items) => openMetadataModal(items),
     onNearEnd: (items) => {
       if (items === state.photos.items && state.photos.hasMore) loadPhotos();
       else if (items === state.favorites.items && state.favorites.hasMore) loadFavorites();
+      else if (items === state.trash.items && state.trash.hasMore) loadTrashView(false);
+      else if (items === state.hidden.items && state.hidden.hasMore) loadHiddenView(false);
     },
   });
 
   loadConfig();
+  refreshHiddenStatus();
   refreshStats();
   refreshAiStatus();
   setInterval(refreshAiStatus, 10000);
 
-  const startTab = ['photos', 'timeline', 'people', 'places', 'favorites', 'albums'].includes(settings.defaultView)
-    ? settings.defaultView
-    : 'photos';
+  const validTabs = ['photos', 'timeline', 'people', 'places', 'favorites', 'albums', 'duplicates', 'clutter', 'hidden', 'trash', 'stats'];
+  const startTab = validTabs.includes(settings.defaultView) ? settings.defaultView : 'photos';
 
   loadMemories();
   if (startTab === 'photos') {
@@ -200,6 +330,7 @@ function init() {
 async function loadConfig() {
   try {
     state.config = await api.fetchConfig();
+    state.hidden.hasPin = Boolean(state.config.hasHiddenPin);
   } catch (_) {}
 }
 
@@ -228,9 +359,21 @@ async function refreshStats() {
     };
     setBadge('nav-count-photos', stats.total);
     setBadge('nav-count-people', stats.peopleCount);
-    setBadge('nav-count-places', stats.locationCount);
+    setBadge('nav-count-places', (stats.locationCount || 0) + (stats.predictedLocationCount || 0));
     setBadge('nav-count-favorites', stats.favoritesCount);
     setBadge('nav-count-albums', stats.albumsCount);
+    setBadge('nav-count-duplicates', stats.duplicateGroupsCount);
+    setBadge('nav-count-clutter', stats.clutterPendingCount);
+    setBadge('nav-count-trash', stats.trashCount);
+    const hiddenBadge = $('nav-count-hidden');
+    if (hiddenBadge) {
+      hiddenBadge.textContent = stats.hiddenCount !== null && stats.hiddenCount !== undefined && stats.hiddenCount > 0 ? fmtNum(stats.hiddenCount) : '';
+    }
+    setBadge('mob-count-albums', stats.albumsCount);
+    setBadge('mob-count-favorites', stats.favoritesCount);
+    setBadge('mob-count-duplicates', stats.duplicateGroupsCount);
+    setBadge('mob-count-clutter', stats.clutterPendingCount);
+    setBadge('mob-count-trash', stats.trashCount);
   } catch (_) {}
 }
 
@@ -267,9 +410,14 @@ async function refreshAiStatus() {
     }
 
     if (el.sidebarAiTitle) {
+      const workerCount = status.workers
+        ? Object.values(status.workers).filter((w) => w.running).length
+        : (status.running ? 1 : 0);
       el.sidebarAiDot?.classList.toggle('indexing', Boolean(status.running && status.progress < 100));
       el.sidebarAiDot?.classList.toggle('ready', Boolean(status.running && status.progress >= 100));
-      el.sidebarAiTitle.textContent = status.running ? 'Face Indexer' : 'Indexer Paused';
+      el.sidebarAiTitle.textContent = status.running
+        ? (status.workers ? `AI Daemons (${workerCount}/5)` : 'Face Indexer')
+        : 'Indexer Paused';
       el.sidebarAiPct.textContent = `${status.progress || 0}%`;
       el.sidebarAiFill.style.width = `${status.progress || 0}%`;
     }
@@ -282,6 +430,24 @@ async function refreshAiStatus() {
 function setupNavigation() {
   document.querySelectorAll('#app-sidebar .nav-item[data-tab], #tab-bar .tab[data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  document.querySelectorAll('#mobile-more-sheet .more-sheet-item[data-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      el.mobileMoreSheet?.classList.add('hidden');
+      switchTab(btn.dataset.tab);
+    });
+  });
+
+  el.tabMore?.addEventListener('click', () => {
+    el.mobileMoreSheet?.classList.toggle('hidden');
+  });
+  el.moreSheetBackdrop?.addEventListener('click', () => {
+    el.mobileMoreSheet?.classList.add('hidden');
+  });
+  el.mobMoreSettingsBtn?.addEventListener('click', () => {
+    el.mobileMoreSheet?.classList.add('hidden');
+    openSettings();
   });
 
   el.sidebarCollapseBtn?.addEventListener('click', () => {
@@ -298,6 +464,12 @@ function setupNavigation() {
 }
 
 export function switchTab(tabName) {
+  el.mobileMoreSheet?.classList.add('hidden');
+  const lb = document.getElementById('lightbox');
+  if (lb && !lb.classList.contains('hidden')) {
+    document.getElementById('lightbox-close')?.click();
+  }
+
   if (state.activeTab === tabName) {
     if (tabName === 'people' && !el.personDetail.classList.contains('hidden')) {
       closePeopleDetail();
@@ -311,8 +483,19 @@ export function switchTab(tabName) {
     return;
   }
 
+  const prevTab = state.activeTab;
+  if (
+    prevTab === 'hidden' &&
+    tabName !== 'hidden' &&
+    state.hidden.unlocked &&
+    String(state.config?.appSettings?.hidden_auto_lock_minutes || '') === '0'
+  ) {
+    api.lockHidden().then(() => refreshHiddenStatus()).catch(() => {});
+  }
+
   state.activeTab = tabName;
   el.header?.classList.remove('header-hidden');
+  updateStickyOffsets();
 
   document.querySelectorAll('#app-sidebar .nav-item[data-tab]').forEach((n) => {
     n.classList.toggle('active', n.dataset.tab === tabName);
@@ -320,6 +503,12 @@ export function switchTab(tabName) {
   document.querySelectorAll('#tab-bar .tab[data-tab]').forEach((t) => {
     t.classList.toggle('active', t.dataset.tab === tabName);
   });
+  const inMoreTabs = ['albums', 'favorites', 'duplicates', 'clutter', 'hidden', 'trash', 'stats'].includes(tabName);
+  el.tabMore?.classList.toggle('active', inMoreTabs);
+  document.querySelectorAll('#mobile-more-sheet .more-sheet-item[data-tab]').forEach((m) => {
+    m.classList.toggle('active', m.dataset.tab === tabName);
+  });
+
   document.querySelectorAll('.view').forEach((v) => {
     v.classList.toggle('active', v.dataset.view === tabName);
   });
@@ -347,12 +536,26 @@ export function switchTab(tabName) {
     resetAndLoadFavorites();
   } else if (tabName === 'albums') {
     loadAlbums();
+  } else if (tabName === 'duplicates') {
+    loadDuplicatesView(true);
+  } else if (tabName === 'clutter') {
+    loadClutterView(true);
+  } else if (tabName === 'hidden') {
+    loadHiddenView(true);
+  } else if (tabName === 'trash') {
+    loadTrashView(true);
+  } else if (tabName === 'stats') {
+    loadStatsDashboard();
   }
 }
 
 function setupMobileAutoHideHeader() {
   let lastY = window.scrollY;
   let ticking = false;
+
+  if (typeof ResizeObserver !== 'undefined' && el.header) {
+    new ResizeObserver(() => updateStickyOffsets()).observe(el.header);
+  }
 
   window.addEventListener(
     'scroll',
@@ -367,17 +570,24 @@ function setupMobileAutoHideHeader() {
           state.selection.active ||
           document.activeElement === el.searchInput
         ) {
-          el.header?.classList.remove('header-hidden');
+          if (el.header?.classList.contains('header-hidden')) {
+            el.header.classList.remove('header-hidden');
+            updateStickyOffsets();
+          }
           lastY = window.scrollY;
           return;
         }
         const y = window.scrollY;
         const delta = y - lastY;
-        if (y > 110 && delta > 8) {
+        let changed = false;
+        if (y > 110 && delta > 8 && !el.header?.classList.contains('header-hidden')) {
           el.header?.classList.add('header-hidden');
-        } else if (delta < -6 || y < 40) {
+          changed = true;
+        } else if ((delta < -6 || y < 40) && el.header?.classList.contains('header-hidden')) {
           el.header?.classList.remove('header-hidden');
+          changed = true;
         }
+        if (changed) updateStickyOffsets();
         lastY = y;
       });
     },
@@ -404,6 +614,10 @@ function setupModals() {
       return;
     }
     if (e.key === 'Escape') {
+      if (el.mobileMoreSheet && !el.mobileMoreSheet.classList.contains('hidden')) {
+        el.mobileMoreSheet.classList.add('hidden');
+        return;
+      }
       const openModal = document.querySelector('.modal:not(.hidden)');
       if (openModal) {
         openModal.classList.add('hidden');
@@ -465,6 +679,12 @@ function setupSearchAndFilters() {
   el.filterGeoBtn?.addEventListener('click', () => {
     state.photos.geoOnly = !state.photos.geoOnly;
     el.filterGeoBtn.classList.toggle('active', state.photos.geoOnly);
+    resetAndLoadPhotos();
+  });
+
+  el.filterArchivedBtn?.addEventListener('click', () => {
+    state.photos.includeArchived = !state.photos.includeArchived;
+    el.filterArchivedBtn.classList.toggle('active', state.photos.includeArchived);
     resetAndLoadPhotos();
   });
 
@@ -536,7 +756,9 @@ async function loadMemories() {
 
 function updateMemoriesVisibility() {
   if (!el.memoriesStrip) return;
-  const hasActiveSearch = Boolean(state.photos.q || state.photos.favOnly || state.photos.geoOnly || state.photos.filter !== 'all');
+  const hasActiveSearch = Boolean(
+    state.photos.q || state.photos.favOnly || state.photos.geoOnly || state.photos.includeArchived || state.photos.filter !== 'all'
+  );
   const shouldShow = state.memories.items.length > 0 && !hasActiveSearch;
   el.memoriesStrip.classList.toggle('hidden', !shouldShow);
 }
@@ -554,9 +776,12 @@ async function loadPhotos() {
       q: state.photos.q,
       favorite: state.photos.favOnly,
       geotagged: state.photos.geoOnly,
+      includeArchived: state.photos.includeArchived,
     });
 
-    const isFiltered = Boolean(state.photos.q || state.photos.favOnly || state.photos.geoOnly || state.photos.filter !== 'all');
+    const isFiltered = Boolean(
+      state.photos.q || state.photos.favOnly || state.photos.geoOnly || state.photos.includeArchived || state.photos.filter !== 'all'
+    );
     if (isFiltered) {
       el.searchResultsBadge.textContent = `${fmtNum(data.total)} matches`;
       el.searchResultsBadge.classList.remove('hidden');
@@ -710,6 +935,8 @@ function setupBatchActions() {
     else if (state.activeTab === 'favorites') items = state.favorites.items;
     else if (state.activeTab === 'albums' && state.albums.detail) items = state.albums.detail.items;
     else if (state.activeTab === 'people' && state.people.detail) items = state.people.items;
+    else if (state.activeTab === 'trash') items = state.trash.items;
+    else if (state.activeTab === 'hidden') items = state.hidden.items;
 
     for (const it of items) {
       state.selection.selectedIds.add(it.id);
@@ -759,15 +986,15 @@ function setupBatchActions() {
 
   el.batchMapBtn?.addEventListener('click', () => {
     const items = [...state.selection.selectedMap.values()];
-    const geoCount = items.filter((i) => i.latitude && i.longitude).length;
+    const geoCount = items.filter((i) => (i.displayLat && i.displayLng) || (i.latitude && i.longitude)).length;
     if (geoCount === 0) {
-      showToast('None of the selected items have GPS coordinates');
+      showToast('None of the selected items have GPS or suggested coordinates');
       return;
     }
     clearSelection();
     switchTab('places');
     showSubsetOnMap(items);
-    showToast(`Showing ${geoCount} geotagged items on map`);
+    showToast(`Showing ${geoCount} located items on map`);
   });
 
   el.batchDownloadBtn?.addEventListener('click', () => {
@@ -786,6 +1013,55 @@ function setupBatchActions() {
         a.remove();
       }, i * 250);
     }
+  });
+
+  el.batchEditMetaBtn?.addEventListener('click', () => {
+    const items = [...state.selection.selectedMap.values()];
+    if (items.length === 0) return;
+    openMetadataModal(items);
+  });
+
+  el.batchShareBtn?.addEventListener('click', () => {
+    const ids = [...state.selection.selectedIds];
+    if (ids.length === 0) return;
+    openShareModal({
+      shareType: 'batch',
+      mediaIds: ids,
+      title: `${ids.length} Shared Photo${ids.length === 1 ? '' : 's'}`,
+    });
+  });
+
+  el.batchHideBtn?.addEventListener('click', async () => {
+    const items = [...state.selection.selectedMap.values()];
+    if (items.length === 0) return;
+    const ok = await hideOrUnhideItems(items, true);
+    if (ok) clearSelection();
+  });
+
+  el.batchUnhideBtn?.addEventListener('click', async () => {
+    const items = [...state.selection.selectedMap.values()];
+    if (items.length === 0) return;
+    const ok = await hideOrUnhideItems(items, false);
+    if (ok) clearSelection();
+  });
+
+  el.batchTrashBtn?.addEventListener('click', async () => {
+    const items = [...state.selection.selectedMap.values()];
+    if (items.length === 0) return;
+    await trashItemsWithUndo(items);
+    clearSelection();
+  });
+
+  el.batchRestoreBtn?.addEventListener('click', async () => {
+    const ids = [...state.selection.selectedIds];
+    if (ids.length === 0) return;
+    await restoreTrashIds(ids);
+  });
+
+  el.batchPurgeBtn?.addEventListener('click', () => {
+    const ids = [...state.selection.selectedIds];
+    if (ids.length === 0) return;
+    purgeTrashIdsWithConfirm(ids);
   });
 }
 
@@ -841,6 +1117,16 @@ function setupAlbumsView() {
   el.newAlbumBtn?.addEventListener('click', () => openAlbumModal([]));
   el.emptyNewAlbumBtn?.addEventListener('click', () => openAlbumModal([]));
   el.albumBackBtn?.addEventListener('click', closeAlbumDetail);
+
+  el.albumShareBtn?.addEventListener('click', () => {
+    const detail = state.albums.detail;
+    if (!detail) return;
+    openShareModal({
+      shareType: 'album',
+      albumId: detail.album.id,
+      title: detail.album.name,
+    });
+  });
 
   el.albumDetailName?.addEventListener('blur', async () => {
     const detail = state.albums.detail;
@@ -954,7 +1240,7 @@ async function openAlbumModal(itemsToAdd = []) {
 
 async function loadAlbums() {
   try {
-    const data = await api.fetchAlbums();
+    const [data] = await Promise.all([api.fetchAlbums(), loadAlbumRecommendations()]);
     const albums = data.albums || [];
     state.albums.list = albums;
     state.albums.loaded = true;
@@ -999,6 +1285,81 @@ async function loadAlbums() {
   } catch (err) {
     console.error('Albums:', err);
   }
+}
+
+async function loadAlbumRecommendations() {
+  if (!el.albumsSuggestionsStrip || !el.albumsSuggestionsCards) return;
+  try {
+    const data = await api.fetchAlbumRecommendations(14);
+    const recs = data.recommendations || [];
+    state.albums.recommendations = recs;
+
+    if (recs.length === 0) {
+      el.albumsSuggestionsStrip.classList.add('hidden');
+      return;
+    }
+
+    el.albumsSuggestionsStrip.classList.remove('hidden');
+    if (el.albumsSuggestionsSub) {
+      el.albumsSuggestionsSub.textContent = `${recs.length} smart ${recs.length === 1 ? 'collection' : 'collections'} ready`;
+    }
+    el.albumsSuggestionsCards.innerHTML = '';
+
+    const frag = document.createDocumentFragment();
+    recs.forEach((rec) => {
+      const card = document.createElement('div');
+      card.className = 'suggested-album-card';
+      const thumbs = rec.previewThumbs || [];
+      let coverHtml = '';
+      if (thumbs.length >= 4) {
+        coverHtml = `<div class="album-collage">${thumbs.slice(0, 4).map((u) => `<img src="${u}" loading="lazy" alt="">`).join('')}</div>`;
+      } else if (rec.coverUrl) {
+        coverHtml = `<img class="album-cover-single" src="${rec.coverUrl}" loading="lazy" alt="">`;
+      }
+
+      card.innerHTML = `
+        <div class="suggested-album-cover">
+          ${coverHtml}
+          <span class="suggested-reason-pill">${rec.reason}</span>
+          <button type="button" class="suggested-dismiss-btn" title="Dismiss suggestion" aria-label="Dismiss">&times;</button>
+        </div>
+        <div class="suggested-album-body">
+          <div class="suggested-album-title">${rec.title}</div>
+          <div class="suggested-album-sub">${rec.subtitle || `${rec.count} items`} · ${rec.count}</div>
+          <button type="button" class="btn-chip btn-chip-accent suggested-save-btn">Save as Album</button>
+        </div>
+      `;
+
+      card.querySelector('.suggested-dismiss-btn')?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          await api.dismissAlbumRecommendation(rec.key);
+          card.remove();
+          state.albums.recommendations = state.albums.recommendations.filter((r) => r.key !== rec.key);
+          if (state.albums.recommendations.length === 0) el.albumsSuggestionsStrip.classList.add('hidden');
+          showToast('Suggestion dismissed');
+        } catch (err) {
+          showToast(`Failed: ${err.message}`);
+        }
+      });
+
+      card.querySelector('.suggested-save-btn')?.addEventListener('click', async () => {
+        await openAlbumModal(rec.mediaIds.map((id) => ({ id })));
+        if (el.albumNameInput) {
+          el.albumNameInput.value = rec.title;
+          el.albumNameInput.focus();
+          el.albumNameInput.select();
+        }
+        if (el.albumDescInput) {
+          el.albumDescInput.value = rec.subtitle || '';
+        }
+      });
+
+      frag.appendChild(card);
+    });
+
+    el.albumsSuggestionsCards.appendChild(frag);
+  } catch (_) {}
 }
 
 async function openAlbumDetail(album) {
@@ -1051,8 +1412,15 @@ function closeAlbumDetail() {
 }
 
 // ═══════════════════════════════════════════
-// PEOPLE VIEW & CLUSTER MERGE
+// PEOPLE VIEW, RELATIONS, CATEGORIES & CLUSTER MERGE
 // ═══════════════════════════════════════════
+const PEOPLE_CATEGORIES = ['Family', 'Friends', 'Teachers', 'Colleagues', 'Acquaintances', 'Other'];
+const PEOPLE_RELATIONS = [
+  'Father', 'Mother', 'Sister', 'Brother', 'Partner', 'Child',
+  'Grandparent', 'Relative', 'Best Friend', 'Classmate', 'Mentor', 'Teammate',
+];
+let editingPersonTarget = null;
+
 function setupPeopleView() {
   el.personBackBtn?.addEventListener('click', closePeopleDetail);
   el.personDetailName?.addEventListener('blur', savePeopleNameEdit);
@@ -1062,6 +1430,58 @@ function setupPeopleView() {
       el.personDetailName.blur();
     }
   });
+
+  el.peopleGroupToggle?.addEventListener('click', () => {
+    state.people.groupByCategory = !state.people.groupByCategory;
+    el.peopleGroupToggle.classList.toggle('btn-chip-accent', state.people.groupByCategory);
+    renderPeopleGrid(state.people.list);
+  });
+
+  el.personDetailEditBtn?.addEventListener('click', () => {
+    if (state.people.detail) openPersonMetaModal(state.people.detail);
+  });
+
+  el.personMetaForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!editingPersonTarget) return;
+    const rawName = el.personMetaName.value.trim();
+    const fallbackLabel = `Person ${editingPersonTarget.id}`;
+    const name = rawName && rawName !== fallbackLabel ? rawName : null;
+    const category = el.personMetaCategory.value.trim() || null;
+    const relation = el.personMetaRelation.value.trim() || null;
+
+    try {
+      const updated = await api.updatePersonMetadata(editingPersonTarget.id, { name, category, relation });
+      const inList = state.people.list.find((p) => p.id === updated.id);
+      if (inList) Object.assign(inList, { name: updated.name, category: updated.category, relation: updated.relation });
+      if (state.people.detail && state.people.detail.id === updated.id) {
+        Object.assign(state.people.detail, { name: updated.name, category: updated.category, relation: updated.relation });
+        el.personDetailName.dataset.rawName = updated.name || '';
+        el.personDetailName.textContent = updated.name || `Person ${updated.id}`;
+        renderPersonDetailBadges(state.people.detail);
+      }
+      el.personMetaModal?.classList.add('hidden');
+      state.people.dirty = true;
+      renderPeopleCategoryFilterBar(state.people.list);
+      if (el.personDetail.classList.contains('hidden')) {
+        renderPeopleGrid(state.people.list);
+        state.people.dirty = false;
+      }
+      showToast('Person info updated');
+    } catch (err) {
+      showToast(`Failed to update person: ${err.message}`);
+    }
+  });
+
+  el.personMetaClearBtn?.addEventListener('click', async () => {
+    if (!editingPersonTarget) return;
+    el.personMetaCategory.value = '';
+    el.personMetaRelation.value = '';
+    syncMetaPresetChips();
+  });
+
+  el.personMetaCategory?.addEventListener('input', syncMetaPresetChips);
+  el.personMetaRelation?.addEventListener('input', syncMetaPresetChips);
 
   el.peopleMergeOpenBtn?.addEventListener('click', () => openMergePeopleModal());
   el.personDetailMergeBtn?.addEventListener('click', () => {
@@ -1086,6 +1506,96 @@ function setupPeopleView() {
   personObs.observe(el.personDetailLoader);
 }
 
+function syncMetaPresetChips() {
+  const catVal = (el.personMetaCategory?.value || '').trim().toLowerCase();
+  const relVal = (el.personMetaRelation?.value || '').trim().toLowerCase();
+  el.personCatChips?.querySelectorAll('.preset-chip').forEach((c) => {
+    c.classList.toggle('active', c.dataset.val.toLowerCase() === catVal);
+  });
+  el.personRelChips?.querySelectorAll('.preset-chip').forEach((c) => {
+    c.classList.toggle('active', c.dataset.val.toLowerCase() === relVal);
+  });
+}
+
+function openPersonMetaModal(person) {
+  editingPersonTarget = person;
+  if (el.personMetaName) el.personMetaName.value = person.name || '';
+  if (el.personMetaCategory) el.personMetaCategory.value = person.category || '';
+  if (el.personMetaRelation) el.personMetaRelation.value = person.relation || '';
+
+  if (el.personCatChips) {
+    el.personCatChips.innerHTML = PEOPLE_CATEGORIES.map(
+      (c) => `<button type="button" class="preset-chip" data-val="${c}">${c}</button>`
+    ).join('');
+    el.personCatChips.querySelectorAll('.preset-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        el.personMetaCategory.value = el.personMetaCategory.value === btn.dataset.val ? '' : btn.dataset.val;
+        syncMetaPresetChips();
+      });
+    });
+  }
+
+  if (el.personRelChips) {
+    el.personRelChips.innerHTML = PEOPLE_RELATIONS.map(
+      (r) => `<button type="button" class="preset-chip" data-val="${r}">${r}</button>`
+    ).join('');
+    el.personRelChips.querySelectorAll('.preset-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        el.personMetaRelation.value = el.personMetaRelation.value === btn.dataset.val ? '' : btn.dataset.val;
+        syncMetaPresetChips();
+      });
+    });
+  }
+
+  syncMetaPresetChips();
+  el.personMetaModal?.classList.remove('hidden');
+}
+
+function renderPersonDetailBadges(person) {
+  if (!el.personDetailBadges) return;
+  const chips = [];
+  if (person.category) chips.push(`<button type="button" class="person-meta-badge cat">${person.category}</button>`);
+  if (person.relation) chips.push(`<button type="button" class="person-meta-badge rel">${person.relation}</button>`);
+  el.personDetailBadges.innerHTML = chips.join('');
+  el.personDetailBadges.querySelectorAll('button').forEach((b) => {
+    b.addEventListener('click', () => openPersonMetaModal(person));
+  });
+}
+
+function renderPeopleCategoryFilterBar(people) {
+  if (!el.peopleFilterBar) return;
+  if (!people || people.length === 0) {
+    el.peopleFilterBar.classList.add('hidden');
+    return;
+  }
+
+  const counts = new Map();
+  for (const p of people) {
+    const key = p.category && p.category.trim() ? p.category.trim() : 'Uncategorized';
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+
+  const tabs = ['all', ...PEOPLE_CATEGORIES.filter((c) => counts.has(c)), ...[...counts.keys()].filter((k) => !PEOPLE_CATEGORIES.includes(k) && k !== 'Uncategorized')];
+  if (counts.has('Uncategorized')) tabs.push('Uncategorized');
+
+  el.peopleFilterBar.classList.remove('hidden');
+  el.peopleFilterBar.innerHTML = tabs
+    .map((key) => {
+      const label = key === 'all' ? `All (${people.length})` : `${key} (${counts.get(key) || 0})`;
+      const active = state.people.categoryFilter === key ? ' active' : '';
+      return `<button type="button" class="filter-pill${active}" data-pcat="${key}">${label}</button>`;
+    })
+    .join('');
+
+  el.peopleFilterBar.querySelectorAll('[data-pcat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.people.categoryFilter = btn.dataset.pcat;
+      renderPeopleCategoryFilterBar(state.people.list);
+      renderPeopleGrid(state.people.list);
+    });
+  });
+}
+
 async function loadPeople() {
   try {
     const people = await api.fetchPeople();
@@ -1096,6 +1606,8 @@ async function loadPeople() {
       state.people.dirty = true;
       return;
     }
+
+    renderPeopleCategoryFilterBar(people);
 
     if (people.length === 0) {
       el.peopleGrid.classList.add('hidden');
@@ -1115,33 +1627,106 @@ async function loadPeople() {
   }
 }
 
+function createPersonCardElement(person) {
+  const card = document.createElement('div');
+  card.className = 'person-card';
+
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'person-card-edit-btn';
+  editBtn.title = 'Edit name, relation, category';
+  editBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  editBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openPersonMetaModal(person);
+  });
+  card.appendChild(editBtn);
+
+  const avatar = document.createElement('img');
+  avatar.className = 'person-avatar';
+  avatar.alt = person.name || 'Unknown';
+  avatar.loading = 'lazy';
+  avatar.src = person.avatarUrl || person.thumbUrl || '';
+  card.appendChild(avatar);
+
+  const name = document.createElement('div');
+  name.className = 'person-name';
+  name.textContent = person.name || `Person ${person.id}`;
+  card.appendChild(name);
+
+  if (person.relation || person.category) {
+    const tags = document.createElement('div');
+    tags.className = 'person-card-tags';
+    if (person.relation) {
+      const s = document.createElement('span');
+      s.className = 'person-mini-pill rel';
+      s.textContent = person.relation;
+      tags.appendChild(s);
+    }
+    if (person.category) {
+      const s = document.createElement('span');
+      s.className = 'person-mini-pill cat';
+      s.textContent = person.category;
+      tags.appendChild(s);
+    }
+    card.appendChild(tags);
+  }
+
+  const count = document.createElement('div');
+  count.className = 'person-count';
+  count.textContent = `${person.faceCount} ${person.faceCount === 1 ? 'photo' : 'photos'}`;
+  card.appendChild(count);
+
+  card.addEventListener('click', () => openPersonDetail(person));
+  return card;
+}
+
 function renderPeopleGrid(people) {
   el.peopleGrid.innerHTML = '';
-  const fragment = document.createDocumentFragment();
-  people.forEach((person) => {
-    const card = document.createElement('div');
-    card.className = 'person-card';
-
-    const avatar = document.createElement('img');
-    avatar.className = 'person-avatar';
-    avatar.alt = person.name || 'Unknown';
-    avatar.loading = 'lazy';
-    avatar.src = person.avatarUrl || person.thumbUrl || '';
-    card.appendChild(avatar);
-
-    const name = document.createElement('div');
-    name.className = 'person-name';
-    name.textContent = person.name || `Person ${person.id}`;
-    card.appendChild(name);
-
-    const count = document.createElement('div');
-    count.className = 'person-count';
-    count.textContent = `${person.faceCount} ${person.faceCount === 1 ? 'photo' : 'photos'}`;
-    card.appendChild(count);
-
-    card.addEventListener('click', () => openPersonDetail(person));
-    fragment.appendChild(card);
+  const filtered = people.filter((p) => {
+    if (state.people.categoryFilter === 'all') return true;
+    const cat = p.category && p.category.trim() ? p.category.trim() : 'Uncategorized';
+    return cat === state.people.categoryFilter;
   });
+
+  if (filtered.length === 0) {
+    el.peopleGrid.className = 'people-grid people-grid-empty';
+    el.peopleGrid.innerHTML = '<p class="text-muted" style="grid-column:1/-1;text-align:center;padding:36px 0;">No people in this category yet</p>';
+    return;
+  }
+
+  if (state.people.groupByCategory && state.people.categoryFilter === 'all') {
+    el.peopleGrid.className = 'people-grouped-wrap';
+    const groups = new Map();
+    for (const p of filtered) {
+      const cat = p.category && p.category.trim() ? p.category.trim() : 'Uncategorized';
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat).push(p);
+    }
+    const order = [...PEOPLE_CATEGORIES, ...[...groups.keys()].filter((k) => !PEOPLE_CATEGORIES.includes(k) && k !== 'Uncategorized'), 'Uncategorized'];
+    const seen = new Set();
+    const fragment = document.createDocumentFragment();
+
+    for (const cat of order) {
+      if (seen.has(cat) || !groups.has(cat)) continue;
+      seen.add(cat);
+      const list = groups.get(cat);
+      const sec = document.createElement('div');
+      sec.className = 'people-category-section';
+      sec.innerHTML = `<h3 class="people-category-heading">${cat} <span class="view-subtitle">(${list.length})</span></h3>`;
+      const subGrid = document.createElement('div');
+      subGrid.className = 'people-grid';
+      list.forEach((p) => subGrid.appendChild(createPersonCardElement(p)));
+      sec.appendChild(subGrid);
+      fragment.appendChild(sec);
+    }
+    el.peopleGrid.appendChild(fragment);
+    return;
+  }
+
+  el.peopleGrid.className = 'people-grid';
+  const fragment = document.createDocumentFragment();
+  filtered.forEach((person) => fragment.appendChild(createPersonCardElement(person)));
   el.peopleGrid.appendChild(fragment);
 }
 
@@ -1154,10 +1739,12 @@ async function openPersonDetail(person) {
 
   el.personDetailName.dataset.rawName = person.name || '';
   el.personDetailName.textContent = person.name || `Person ${person.id}`;
+  renderPersonDetailBadges(state.people.detail);
   el.personDetailCount.textContent = person.faceCount ? `${person.faceCount} photos` : '';
   el.personDetailGrid.innerHTML = '';
   el.personDetail.classList.remove('hidden');
   el.peopleView.querySelector('.view-header').classList.add('hidden');
+  el.peopleFilterBar?.classList.add('hidden');
   el.peopleGrid.classList.add('hidden');
   el.peopleEmpty.classList.add('hidden');
 
@@ -1174,8 +1761,11 @@ async function loadPersonMedia() {
     const data = await api.fetchPersonMedia(detail.id, state.people.page, 60);
     if (data.person && data.person.name !== undefined) {
       detail.name = data.person.name;
+      detail.relation = data.person.relation || null;
+      detail.category = data.person.category || null;
       el.personDetailName.dataset.rawName = data.person.name || '';
       el.personDetailName.textContent = data.person.name || `Person ${detail.id}`;
+      renderPersonDetailBadges(detail);
     }
     el.personDetailCount.textContent = `${data.total} ${data.total === 1 ? 'photo' : 'photos'}`;
     appendGalleryItems(data.items, el.personDetailGrid, state.people.items, {
@@ -1194,6 +1784,7 @@ async function loadPersonMedia() {
 function closePeopleDetail() {
   el.personDetail.classList.add('hidden');
   el.peopleView.querySelector('.view-header').classList.remove('hidden');
+  renderPeopleCategoryFilterBar(state.people.list);
   if (state.people.list.length > 0) {
     el.peopleGrid.classList.remove('hidden');
     if (state.people.dirty) {
@@ -1327,6 +1918,16 @@ function setupTimeline() {
     updateModeIndicator();
   });
 
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (state.activeTab === 'timeline' && state.timeline.mode !== 'continuous') {
+        requestAnimationFrame(updateTimelineActiveYearPill);
+      }
+    },
+    { passive: true }
+  );
+
   const streamObs = new IntersectionObserver(
     (entries) => {
       if (
@@ -1354,15 +1955,37 @@ function updateModeIndicator() {
 
 function updateStickyOffsets() {
   if (!el.header) return;
-  const headerH = el.header.offsetHeight || 58;
-  const timelineHeaderH = el.timelineViewHeader ? el.timelineViewHeader.offsetHeight : 52;
+  const isMobile = window.innerWidth < 1024;
+  const headerHidden = isMobile && el.header.classList.contains('header-hidden');
+  const headerH = headerHidden ? 0 : (el.header.offsetHeight || 58);
+
+  document.documentElement.style.setProperty('--sticky-header-offset', `${headerH}px`);
+  if (el.timelineYearBar) {
+    el.timelineYearBar.style.top = '';
+  }
+
   const yearBarVisible = el.timelineYearBar && !el.timelineYearBar.classList.contains('hidden');
   const yearBarH = yearBarVisible ? el.timelineYearBar.offsetHeight : 0;
+  document.documentElement.style.setProperty('--timeline-sticky-top', `${headerH + yearBarH + 6}px`);
+}
 
-  if (el.timelineYearBar) {
-    el.timelineYearBar.style.top = `${headerH + timelineHeaderH}px`;
+function updateTimelineActiveYearPill() {
+  if (!el.timelineYearBar || el.timelineYearBar.classList.contains('hidden')) return;
+  const stickyTop =
+    parseInt(getComputedStyle(document.documentElement).getPropertyValue('--timeline-sticky-top'), 10) || 108;
+  const nodes = el.timelineContent.querySelectorAll('[data-year]');
+  let activeYear = null;
+  for (const node of nodes) {
+    const r = node.getBoundingClientRect();
+    if (r.bottom > stickyTop + 4) {
+      activeYear = node.dataset.year;
+      break;
+    }
   }
-  document.documentElement.style.setProperty('--timeline-sticky-top', `${headerH + timelineHeaderH + yearBarH}px`);
+  if (!activeYear) return;
+  el.timelineYearBar.querySelectorAll('.timeline-year-pill').forEach((pill) => {
+    pill.classList.toggle('active', pill.textContent === activeYear);
+  });
 }
 
 async function loadTimeline() {
@@ -1719,6 +2342,7 @@ function renderContinuousItems(items) {
       const header = document.createElement('div');
       header.className = 'timeline-continuous-header';
       header.dataset.date = itemDate;
+      header.dataset.year = /^\d{4}/.test(itemDate) ? itemDate.slice(0, 4) : '';
       header.textContent = itemDate !== 'Unknown' ? fmtFullDate(itemDate) : 'Unknown Date';
       fragment.appendChild(header);
 
